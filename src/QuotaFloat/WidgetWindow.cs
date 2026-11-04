@@ -91,7 +91,7 @@ public sealed class WidgetWindow : Window
     {value.Text=Percent(window);time.Text=window==null?"暂无数据":Ui.Countdown(window.Reset);time.ToolTip="刷新时间："+FullTime(window);fill.Width=window==null?0:254*window.Remaining/100;value.ToolTip="剩余额度";value.SetResourceReference(TextBlock.ForegroundProperty,color);fill.SetResourceReference(Border.BackgroundProperty,color);}
     public void ToggleMini(){service.Settings.Mini=!service.Settings.Mini;Build();ClampPosition();service.Settings.Save();}
     public void ToTray(){service.Visible=app.DetailsVisible;Hide();service.Settings.Save();}
-    public void Restore(){Show();service.Visible=true;ClampPosition();Activate();if(!service.Busy)_ = service.RefreshAsync();}
+    public void Restore(){if(app.Exiting)return;Show();service.Visible=true;ClampPosition();Activate();if(!service.Busy)_ = service.RefreshAsync();}
     private void RestorePosition()
     {Left=service.Settings.Left ?? SystemParameters.WorkArea.Right-Width-24;Top=service.Settings.Top ?? SystemParameters.WorkArea.Top+32;ClampPosition();}
     public void ClampPosition()

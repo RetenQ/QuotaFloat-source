@@ -5,15 +5,32 @@ using System.Text;
 namespace QuotaFloat.Startup;
 
 public sealed record DesktopWindow(int ProcessId, long CreatedAt, long Handle);
+public sealed record DesktopProcess(int ProcessId, long CreatedAt);
+public sealed record ReopenState(DesktopProcess[] Processes, DateTimeOffset? EmptySince);
 
 public sealed class ReopenTracker
 {
-    private HashSet<DesktopWindow> previous = [];
-    public bool Observe(IEnumerable<DesktopWindow> windows)
+    private HashSet<DesktopProcess> previous;
+    private DateTimeOffset? emptySince;
+    public ReopenTracker(ReopenState? state = null)
     {
-        var current = windows.ToHashSet();
-        var reopened = current.Except(previous).Any();
+        previous = state?.Processes.ToHashSet() ?? [];
+        emptySince = state?.EmptySince;
+    }
+    public ReopenState State => new(previous.OrderBy(p => p.ProcessId).ThenBy(p => p.CreatedAt).ToArray(), emptySince);
+    public bool Observe(IEnumerable<DesktopWindow> windows, DateTimeOffset now)
+    {
+        // HWND churn and additional windows within an open session are not app restarts.
+        var current = windows.Select(w => new DesktopProcess(w.ProcessId, w.CreatedAt)).ToHashSet();
+        if (current.Count == 0)
+        {
+            emptySince ??= now;
+            return false;
+        }
+        var reopened = !current.Overlaps(previous)
+            || (emptySince is {} since && now - since >= TimeSpan.FromSeconds(6));
         previous = current;
+        emptySince = null;
         return reopened;
     }
 }

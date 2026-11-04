@@ -16,7 +16,17 @@ try
     if (args is not ["--monitor"])
     {
         // Windows owns the long-lived process instead of the app that launched it.
-        if (StartupRegistration.Enabled) StartupRegistration.StartMonitor(launcherPath);
+        if (StartupRegistration.Enabled)
+        {
+            // The monitor must also own explicitly launched widgets. A caller's Windows job
+            // may otherwise terminate the new widget as soon as the caller exits.
+            using var request = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\QuotaFloat.RequestShow");
+            request.Set();
+            StartupRegistration.StartMonitor(launcherPath);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (request.WaitOne(0) && DateTime.UtcNow < deadline) await Task.Delay(100);
+            if (request.WaitOne(0)) { Log("monitor did not acknowledge show request"); Environment.ExitCode = 1; }
+        }
         else StartOrShowWidget();
         return;
     }
@@ -24,11 +34,16 @@ try
     using var singleton = new Mutex(false, @"Local\QuotaFloat.Launcher", out var created);
     if (!created || !StartupRegistration.Enabled) return;
     using var stopMonitor = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\QuotaFloat.StopMonitor");
+    using var showRequest = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\QuotaFloat.RequestShow");
     stopMonitor.Reset();
     Log("monitor started; job=" + CodexWindows.InJob());
-    var tracker = new ReopenTracker();
-    tracker.Observe(CodexWindows.Read());
-    var pending = !StartOrShowWidget();
+    var statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuotaFloat", "launcher-session.json");
+    var stateStore = new MonitorStateStore(statePath, MonitorStateStore.CurrentLogonId());
+    var windows = CodexWindows.Read();
+    var tracker = stateStore.Restore(windows, DateTimeOffset.UtcNow, out var firstLogon);
+    var pending = tracker.Observe(windows, DateTimeOffset.UtcNow) || firstLogon || showRequest.WaitOne(0);
+    stateStore.Save(tracker);
+    if (pending) { pending = !StartOrShowWidget(); if(!pending)showRequest.Reset(); }
     var lastPreferenceCheck = DateTime.UtcNow;
     while (true)
     {
@@ -39,8 +54,10 @@ try
             if (!StartupRegistration.Enabled) break;
             lastPreferenceCheck = DateTime.UtcNow;
         }
-        if (tracker.Observe(CodexWindows.Read())) { pending = true; Log("Codex window reopened"); }
-        if (pending) pending = !StartOrShowWidget();
+        if (tracker.Observe(CodexWindows.Read(), DateTimeOffset.UtcNow)) { pending = true; Log("Codex session reopened"); }
+        if (showRequest.WaitOne(0)) pending = true;
+        stateStore.Save(tracker);
+        if (pending) { pending = !StartOrShowWidget(); if(!pending)showRequest.Reset(); }
     }
     Log("monitor stopped; startup disabled");
 }

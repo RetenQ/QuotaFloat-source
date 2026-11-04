@@ -65,13 +65,13 @@ public static class StartupRegistration
                 dynamic existing = folder.GetTask(TaskName);
                 dynamic action = existing.Definition.Actions.Item(1);
                 if (existing.Enabled && string.Equals((string)action.Path, launcher, StringComparison.OrdinalIgnoreCase)
-                    && (string)action.Arguments == "--monitor" && (string)existing.Definition.RegistrationInfo.Version == "1.4.1") return;
+                    && (string)action.Arguments == "--monitor" && (string)existing.Definition.RegistrationInfo.Version == "1.4.3") return;
             }
             catch (Exception e) when ((uint)e.HResult == 0x80070002) { }
 
             dynamic task = service.NewTask(0);
             task.RegistrationInfo.Description = "QuotaFloat: Windows sign-in, Codex window reopening and monitor recovery.";
-            task.RegistrationInfo.Version = "1.4.1";
+            task.RegistrationInfo.Version = "1.4.3";
             var sid = WindowsIdentity.GetCurrent().User!.Value;
             task.Principal.UserId = sid;
             task.Principal.LogonType = 3;

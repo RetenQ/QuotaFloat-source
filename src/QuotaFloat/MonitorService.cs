@@ -1,6 +1,8 @@
 using QuotaFloat.Core;
 using System.Windows.Threading;
 using System.Text.Json;
+using System.ComponentModel;
+using Microsoft.Data.Sqlite;
 
 namespace QuotaFloat;
 public sealed class MonitorService : IAsyncDisposable
@@ -29,18 +31,34 @@ public sealed class MonitorService : IAsyncDisposable
         this.sessionFactory=sessionFactory ?? (()=>new CodexClient());
         Settings=settings;Store=new UsageStore(Path.Combine(Settings.DataDirectory,"usage.db"));
         if(settings.LastAccount!=null){Snapshot=Store.LastSnapshot(settings.LastAccount);if(Snapshot!=null)Status="上次账号缓存 · 正在确认登录";}
-        timer.Tick+=async(_,_)=>{Changed?.Invoke();if(Suspended)return;var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted){expiredAttempted=expired;await RefreshAsync();}};
+        timer.Tick+=async(_,_)=>await TickAsync();
+    }
+    public async Task TickAsync()
+    {
+        try
+        {
+            Changed?.Invoke();if(Suspended)return;
+            var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
+            {expiredAttempted=expired;await RefreshAsync();}
+        }
+        catch(Exception error) when(error is not OutOfMemoryException and not AccessViolationException)
+        {
+            Diagnostics.Record(error,"refresh.timer");
+            Status="自动刷新未完成 · 已保留数据，稍后重试";
+            // A broken view must not turn a background refresh into a modal dialog.
+        }
     }
     public void Start(){timer.Start();_ = RefreshAsync();}
     public Task RefreshAsync(bool history=false)
     { if(Busy)return refreshTask ?? Task.CompletedTask;refreshTask=RefreshCoreAsync(history);return refreshTask; }
     private async Task RefreshCoreAsync(bool forceHistory)
     {
-        Busy=true;lastAttempt=DateTimeOffset.UtcNow;Status="正在更新…";Changed?.Invoke();
+        Busy=true;lastAttempt=DateTimeOffset.UtcNow;Status="正在更新…";
         try
         {
+            Changed?.Invoke();
             await using var client=sessionFactory();await client.StartAsync(stop.Token);
-            if(client.ProcessId is int pid)DataProcessIds.Add(pid);
             SampleMemory(client);
             var account=await client.AccountAsync(stop.Token);
             if(Account!=account.Key)
@@ -69,15 +87,22 @@ public sealed class MonitorService : IAsyncDisposable
         catch(OperationCanceledException){Status="已停止";}
         catch(CodexLoginRequiredException)
         {Verified=false;Status=Snapshot==null?"需在 Codex 登录 ChatGPT 账号":"Codex 当前为 API Key 登录 · 显示上次缓存";}
-        catch(Exception e) when(e is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException or JsonException)
-        {Verified=false;Status=Snapshot==null?"连接失败 · 请检查 Codex 登录或网络":"连接失败 · 显示上次缓存";}
+        catch(SqliteException e)
+        {Diagnostics.Record(e,"refresh.storage");Verified=false;Status="历史缓存暂不可用 · 稍后自动重试";}
+        catch(Exception e) when(e is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException or JsonException or Win32Exception)
+        {Diagnostics.Record(e,"refresh.connection");Verified=false;Status=Snapshot==null?"连接失败 · 请检查 Codex 登录或网络":"连接失败 · 显示上次缓存";}
         finally{Busy=false;Changed?.Invoke();}
     }
     private void SampleMemory(ICodexSession client)
     {
-        using var own=System.Diagnostics.Process.GetCurrentProcess();long memory=own.WorkingSet64;
-        try{if(client.ProcessId is int pid){using var child=System.Diagnostics.Process.GetProcessById(pid);memory+=child.WorkingSet64;}}catch(ArgumentException){}
-        PeakRefreshWorkingSetMB=Math.Max(PeakRefreshWorkingSetMB,memory/1048576d);
+        try
+        {
+            using var own=System.Diagnostics.Process.GetCurrentProcess();long memory=own.WorkingSet64;
+            try{if(client.ProcessId is int pid){if(!DataProcessIds.Contains(pid))DataProcessIds.Add(pid);using var child=System.Diagnostics.Process.GetProcessById(pid);memory+=child.WorkingSet64;}}
+            catch(Exception e) when(e is ArgumentException or InvalidOperationException or Win32Exception) { }
+            PeakRefreshWorkingSetMB=Math.Max(PeakRefreshWorkingSetMB,memory/1048576d);
+        }
+        catch(Exception e) when(e is InvalidOperationException or Win32Exception) { }
     }
     public async ValueTask DisposeAsync(){timer.Stop();stop.Cancel();if(refreshTask!=null)await refreshTask;stop.Dispose();}
 }

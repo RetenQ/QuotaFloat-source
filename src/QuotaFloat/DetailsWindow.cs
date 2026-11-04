@@ -28,6 +28,16 @@ public sealed class DetailsWindow : Window
     public void ScrollToBottom()=>scroll.ScrollToEnd();
     public void Render()
     {
+        try{RenderCore();}
+        catch(Microsoft.Data.Sqlite.SqliteException error)
+        {
+            Diagnostics.Record(error,"details.storage");body.Children.Clear();
+            body.Children.Add(Note("历史缓存暂不可读取，请稍后重试。实时额度仍可在悬浮窗中查看。"));
+            body.Children.Add(Ui.Btn("重新读取历史",Render));
+        }
+    }
+    private void RenderCore()
+    {
         body.Children.Clear();
         foreach(var (name,button) in tabButtons){button.SetResourceReference(Control.ForegroundProperty,name==tab?"Accent":"Muted");button.SetResourceReference(Control.BackgroundProperty,name==tab?"Surface":"Panel");}
         foreach(var (n,button) in dayButtons){button.SetResourceReference(Control.ForegroundProperty,n==days?"Accent":"Muted");button.SetResourceReference(Control.BackgroundProperty,n==days?"Surface":"Panel");}

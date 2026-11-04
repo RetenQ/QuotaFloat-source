@@ -6,12 +6,34 @@ var passed=0;
 void Check(bool condition,string name){if(!condition)throw new Exception("FAIL "+name);Console.WriteLine("PASS "+name);passed++;}
 var reopen=new QuotaFloat.Startup.ReopenTracker();
 var original=new QuotaFloat.Startup.DesktopWindow(10,100,50);
-Check(reopen.Observe([original]) && !reopen.Observe([original]),"visible Codex session starts once without repeatedly restoring widget");
-Check(!reopen.Observe([]) && reopen.Observe([original]),"closing and reopening window restores widget even with same background process");
-Check(reopen.Observe([new(11,200,51)]),"rapid process replacement is detected without an empty polling interval");
-Check(reopen.Observe([new(11,300,51)]),"process id reuse starts a new session");
-Check(reopen.Observe([new(11,300,52)]),"new Codex window is detected with unchanged process");
-Check(!reopen.Observe([]) && !reopen.Observe([]),"no desktop windows does not relaunch widget on background helpers");
+var time=DateTimeOffset.UtcNow;
+Check(reopen.Observe([original],time) && !reopen.Observe([original],time),"visible Codex session starts once");
+Check(!reopen.Observe([original with{Handle=51}],time),"recreated HWND does not reopen dismissed widget");
+Check(!reopen.Observe([original,new(20,200,60)],time),"additional process window does not reopen dismissed widget");
+Check(!reopen.Observe([original],time),"closing auxiliary window does not reopen dismissed widget");
+Check(!reopen.Observe([],time) && !reopen.Observe([original],time.AddSeconds(2)),"brief empty observation does not restore widget");
+Check(!reopen.Observe([],time.AddSeconds(4)) && reopen.Observe([original],time.AddSeconds(10)),"sustained close and reopen restores widget");
+Check(reopen.Observe([new(11,200,51)],time.AddSeconds(11)),"rapid process replacement is detected without empty polling interval");
+Check(reopen.Observe([new(11,300,51)],time.AddSeconds(12)),"process id reuse starts a new session");
+Check(!reopen.Observe([],time.AddSeconds(13)) && !reopen.Observe([],time.AddSeconds(20)),"no desktop windows never launches widget");
+var stateDir=Path.Combine(Path.GetTempPath(),"QuotaFloatStartupTests-"+Guid.NewGuid().ToString("N"));
+var statePath=Path.Combine(stateDir,"state.json");
+var stateStore=new QuotaFloat.Startup.MonitorStateStore(statePath,"login-1");
+var restored=stateStore.Restore([original],time,out var firstLogon);
+Check(firstLogon && !restored.Observe([original],time),"first login requests startup and establishes baseline");
+stateStore.Save(restored);
+stateStore=new(statePath,"login-1");
+restored=stateStore.Restore([original],time,out firstLogon);
+Check(!firstLogon && !restored.Observe([original],time),"monitor recovery preserves dismissed widget");
+restored.Observe([],time);stateStore.Save(restored);
+restored=new QuotaFloat.Startup.MonitorStateStore(statePath,"login-1").Restore([original],time.AddSeconds(8),out firstLogon);
+Check(!firstLogon && restored.Observe([original],time.AddSeconds(8)),"close observation survives monitor recovery");
+restored=new QuotaFloat.Startup.MonitorStateStore(statePath,"login-2").Restore([original],time,out firstLogon);
+Check(firstLogon,"new Windows login still requests startup");
+File.WriteAllText(statePath,"invalid");
+restored=stateStore.Restore([original],time,out firstLogon);
+Check(!firstLogon && !restored.Observe([original],time),"corrupt state does not unexpectedly show widget");
+Check(QuotaFloat.Startup.MonitorStateStore.CurrentLogonId()==QuotaFloat.Startup.MonitorStateStore.CurrentLogonId(),"Windows logon identity is stable");
 JsonElement J(string text)=>JsonDocument.Parse(text).RootElement.Clone();
 var s=QuotaSnapshot.Parse("account","plus",J("""{"rateLimits":{"primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":2000000000}},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":2000000000},"secondary":{"usedPercent":35,"windowDurationMins":300,"resetsAt":1900000000}},"reserve":{"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":1900000000}}}}"""));
 Check(s.FiveHour?.Remaining==65 && s.Week?.Remaining==80,"official bucket and duration mapping");
@@ -66,18 +88,34 @@ var fake=new FakeSession();await using(var monitor=new QuotaFloat.MonitorService
     fake.Offline=false;fake.Reset=1;await monitor.RefreshAsync();Check(monitor.Snapshot?.FiveHour?.Remaining==75 && monitor.Snapshot.FiveHour.Reset==1,"expired reset never fabricates 100 percent");
     Check(fake.Disposals==6,"query session disposed on success and failure");
     Check(fake.HomeReads==0,"refresh never accesses local session log location");
+    fake.FailProcessQuery=true;await monitor.RefreshAsync();
+    Check(monitor.Verified && !monitor.Busy,"unavailable optional process metrics never break quota refresh");
+    fake.FailProcessQuery=false;fake.Failure=new System.ComponentModel.Win32Exception(5,"secret-sentinel");
+    await monitor.RefreshAsync();
+    Check(!monitor.Verified && !monitor.Busy && monitor.Snapshot!=null && monitor.Status.Contains("缓存"),"Windows data-service failure preserves cache without escaping refresh");
+    fake.Failure=new SqliteException("secret-sentinel",5);await monitor.RefreshAsync();
+    Check(!monitor.Busy && monitor.Status.Contains("缓存暂不可用"),"transient storage error is reported without escaping refresh");
+    var errorLog=File.ReadAllText(QuotaFloat.Diagnostics.FilePath);
+    Check(errorLog.Contains("Win32Exception") && errorLog.Contains("SqliteException") && !errorLog.Contains("secret-sentinel"),"diagnostics record error kinds without exception message payloads");
+    fake.Failure=null;await monitor.RefreshAsync();
+    Check(monitor.Verified && !monitor.Busy,"refresh recovers after transient Windows or storage errors");
+    Action brokenView=()=>throw new InvalidOperationException("secret-sentinel");
+    monitor.Changed+=brokenView;await monitor.TickAsync();monitor.Changed-=brokenView;
+    Check(monitor.Status.Contains("自动刷新未完成") && File.ReadAllText(QuotaFloat.Diagnostics.FilePath).Contains("refresh.timer"),"timer isolates view failures without an unhandled dispatcher exception");
+    await monitor.RefreshAsync();Check(monitor.Verified && !monitor.Busy,"refresh stays usable after a timer view failure");
 }
 Console.WriteLine($"ALL {passed} CHECKS PASSED");
 
 sealed class FakeSession : ICodexSession
 {
-    public bool Offline,LoggedOut,ApiKey;public string Account="first";public long Reset=2000000000;public int Disposals,HomeReads;
+    public bool Offline,LoggedOut,ApiKey,FailProcessQuery;public Exception? Failure;public string Account="first";public long Reset=2000000000;public int Disposals,HomeReads;
     public string CodexHome {get{HomeReads++;throw new InvalidOperationException("Local logs must not be accessed");}}
-    public int? ProcessId=>null;
+    public int? ProcessId=>FailProcessQuery?throw new System.ComponentModel.Win32Exception(5):null;
     public Task StartAsync(CancellationToken ct=default)=>Task.CompletedTask;
     public Task<(string Key,string Plan)> AccountAsync(CancellationToken ct=default)=>ApiKey?Task.FromException<(string,string)>(new CodexLoginRequiredException()):LoggedOut?Task.FromException<(string,string)>(new InvalidOperationException("login expired")):Task.FromResult((Account,"plus"));
     public Task<JsonElement> CallAsync(string method,object? parameters=null,CancellationToken ct=default)
     {
+        if(Failure!=null)throw Failure;
         if(Offline)throw new TimeoutException();
         var json=method=="account/usage/read"?"""{"dailyUsageBuckets":[]}""":JsonSerializer.Serialize(new{rateLimits=new{primary=new{usedPercent=25,windowDurationMins=300,resetsAt=Reset},secondary=new{usedPercent=10,windowDurationMins=10080,resetsAt=2000000000}},rateLimitResetCredits=new{availableCount=2,credits=new[]{new{status="available",expiresAt=2000000000L},new{status="available",expiresAt=2100000000L}}}});
         return Task.FromResult(JsonDocument.Parse(json).RootElement.Clone());
