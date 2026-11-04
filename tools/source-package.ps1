@@ -34,6 +34,14 @@ foreach ($name in $tools) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $stage 'tools')
 }
 Copy-Item -LiteralPath (Join-Path $root 'licenses') -Destination $stage -Recurse
+$workflowRoot = Join-Path $root '.github\workflows'
+if (Test-Path -LiteralPath $workflowRoot) {
+    $workflowStage = Join-Path $stage '.github\workflows'
+    New-Item -ItemType Directory -Path $workflowStage -Force | Out-Null
+    Get-ChildItem -LiteralPath $workflowRoot -File | Where-Object { $_.Extension -in @('.yml','.yaml') } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $workflowStage
+    }
+}
 
 $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
     $relative = $_.FullName.Substring($stage.Length + 1)

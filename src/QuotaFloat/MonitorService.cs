@@ -37,7 +37,7 @@ public sealed class MonitorService : IAsyncDisposable
     {
         try
         {
-            Changed?.Invoke();if(Suspended)return;
+            NotifyChanged();if(Suspended)return;
             var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
             {expiredAttempted=expired;await RefreshAsync();}
@@ -46,7 +46,7 @@ public sealed class MonitorService : IAsyncDisposable
         {
             Diagnostics.Record(error,"refresh.timer");
             Status="自动刷新未完成 · 已保留数据，稍后重试";
-            // A broken view must not turn a background refresh into a modal dialog.
+            NotifyChanged();
         }
     }
     public void Start(){timer.Start();_ = RefreshAsync();}
@@ -57,19 +57,19 @@ public sealed class MonitorService : IAsyncDisposable
         Busy=true;lastAttempt=DateTimeOffset.UtcNow;Status="正在更新…";
         try
         {
-            Changed?.Invoke();
+            NotifyChanged();
             await using var client=sessionFactory();await client.StartAsync(stop.Token);
             SampleMemory(client);
             var account=await client.AccountAsync(stop.Token);
             if(Account!=account.Key)
-            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";Changed?.Invoke();}
+            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";NotifyChanged();}
             Verified=true;
             var result=await client.CallAsync("account/rateLimits/read",ct:stop.Token);
             SampleMemory(client);
             Snapshot=QuotaSnapshot.Parse(Account,account.Plan,result);Store.SaveSnapshot(Snapshot);
             Status="已更新 "+Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm");
             if(Snapshot.FiveHour?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds() && Snapshot.Week?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds())expiredAttempted=false;
-            Changed?.Invoke();
+            NotifyChanged();
             if(forceHistory || DateTimeOffset.UtcNow-lastHistory>TimeSpan.FromMinutes(30))
             {
                 try
@@ -91,7 +91,17 @@ public sealed class MonitorService : IAsyncDisposable
         {Diagnostics.Record(e,"refresh.storage");Verified=false;Status="历史缓存暂不可用 · 稍后自动重试";}
         catch(Exception e) when(e is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException or JsonException or Win32Exception)
         {Diagnostics.Record(e,"refresh.connection");Verified=false;Status=Snapshot==null?"连接失败 · 请检查 Codex 登录或网络":"连接失败 · 显示上次缓存";}
-        finally{Busy=false;Changed?.Invoke();}
+        finally{Busy=false;NotifyChanged();}
+    }
+    private void NotifyChanged()
+    {
+        if(Changed is not {} observers)return;
+        foreach(Action observer in observers.GetInvocationList())
+        {
+            try{observer();}
+            catch(Exception error) when(error is not OutOfMemoryException and not AccessViolationException)
+            {Diagnostics.Record(error,"view.changed");}
+        }
     }
     private void SampleMemory(ICodexSession client)
     {

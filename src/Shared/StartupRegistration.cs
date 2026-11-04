@@ -7,6 +7,7 @@ namespace QuotaFloat.Startup;
 public static class StartupRegistration
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private static readonly string TaskVersion = typeof(StartupRegistration).Assembly.GetName().Version!.ToString(3);
     public static string TaskName => "QuotaFloat.Startup." + WindowsIdentity.GetCurrent().User!.Value;
     public static bool Enabled
     {
@@ -65,13 +66,13 @@ public static class StartupRegistration
                 dynamic existing = folder.GetTask(TaskName);
                 dynamic action = existing.Definition.Actions.Item(1);
                 if (existing.Enabled && string.Equals((string)action.Path, launcher, StringComparison.OrdinalIgnoreCase)
-                    && (string)action.Arguments == "--monitor" && (string)existing.Definition.RegistrationInfo.Version == "1.4.3") return;
+                    && (string)action.Arguments == "--monitor" && (string)existing.Definition.RegistrationInfo.Version == TaskVersion) return;
             }
             catch (Exception e) when ((uint)e.HResult == 0x80070002) { }
 
             dynamic task = service.NewTask(0);
             task.RegistrationInfo.Description = "QuotaFloat: Windows sign-in, Codex window reopening and monitor recovery.";
-            task.RegistrationInfo.Version = "1.4.3";
+            task.RegistrationInfo.Version = TaskVersion;
             var sid = WindowsIdentity.GetCurrent().User!.Value;
             task.Principal.UserId = sid;
             task.Principal.LogonType = 3;

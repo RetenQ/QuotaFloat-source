@@ -100,8 +100,15 @@ var fake=new FakeSession();await using(var monitor=new QuotaFloat.MonitorService
     fake.Failure=null;await monitor.RefreshAsync();
     Check(monitor.Verified && !monitor.Busy,"refresh recovers after transient Windows or storage errors");
     Action brokenView=()=>throw new InvalidOperationException("secret-sentinel");
+    var healthyUpdates=0;Action healthyView=()=>healthyUpdates++;
+    monitor.Changed+=brokenView;monitor.Changed+=healthyView;
+    Exception? viewFailure=null;
+    try{await monitor.RefreshAsync();}catch(Exception error){viewFailure=error;}
+    finally{monitor.Changed-=brokenView;monitor.Changed-=healthyView;}
+    Check(viewFailure==null && monitor.Verified && !monitor.Busy,"manual refresh survives a broken view without reporting a connection failure");
+    Check(healthyUpdates>=2,"broken view does not block other observers from receiving refresh updates");
     monitor.Changed+=brokenView;await monitor.TickAsync();monitor.Changed-=brokenView;
-    Check(monitor.Status.Contains("自动刷新未完成") && File.ReadAllText(QuotaFloat.Diagnostics.FilePath).Contains("refresh.timer"),"timer isolates view failures without an unhandled dispatcher exception");
+    Check(monitor.Verified && monitor.Status.StartsWith("已更新") && File.ReadAllText(QuotaFloat.Diagnostics.FilePath).Contains("view.changed"),"timer records broken views without interrupting data refresh");
     await monitor.RefreshAsync();Check(monitor.Verified && !monitor.Busy,"refresh stays usable after a timer view failure");
 }
 Console.WriteLine($"ALL {passed} CHECKS PASSED");
