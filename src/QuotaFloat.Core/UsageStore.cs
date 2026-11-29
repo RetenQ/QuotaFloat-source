@@ -12,7 +12,7 @@ public sealed class UsageStore
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         connectionString=new SqliteConnectionStringBuilder { DataSource=path, Mode=SqliteOpenMode.ReadWriteCreate }.ToString();
         using var db=Open();
-        Exec(db,"PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS quotas(account TEXT NOT NULL, time INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,time)); CREATE TABLE IF NOT EXISTS daily(account TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(account,day));");
+        Exec(db,"PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS quotas(account TEXT NOT NULL, time INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,time)); CREATE TABLE IF NOT EXISTS daily(account TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(account,day)); CREATE TABLE IF NOT EXISTS antigravity_quotas(account TEXT NOT NULL, time INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,time));");
         // Upgrade to official-only mode. Remove the old imported logs while preserving official data.
         using var check=db.CreateCommand();
         check.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('events','checkpoints')";
@@ -47,8 +47,43 @@ public sealed class UsageStore
             return new(official,quota);
         }
     }
+    public void SaveAntigravitySnapshot(AntigravitySnapshot snapshot)
+    {
+        lock(gate) { using var db=Open(); Exec(db,"INSERT OR REPLACE INTO antigravity_quotas VALUES($a,$t,$j)",("$a",snapshot.Account),("$t",snapshot.CapturedAt.ToUnixTimeSeconds()),("$j",JsonSerializer.Serialize(snapshot))); }
+    }
+    public AntigravitySnapshot? LastAntigravitySnapshot(string account)
+    {
+        lock(gate) { using var db=Open(); using var cmd=db.CreateCommand(); cmd.CommandText="SELECT json FROM antigravity_quotas WHERE account=$a ORDER BY time DESC LIMIT 1"; cmd.Parameters.AddWithValue("$a",account); return cmd.ExecuteScalar() is string j ? JsonSerializer.Deserialize<AntigravitySnapshot>(j) : null; }
+    }
+    public List<AntigravityGroupHistory> ReadAntigravityDashboard(string? account,int days)
+    {
+        lock(gate)
+        {
+            using var db=Open();
+            var map=new Dictionary<string,(string Label,List<QuotaPoint> Points)>(StringComparer.OrdinalIgnoreCase);
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="SELECT json FROM antigravity_quotas WHERE account=$a AND time >= $t ORDER BY time";
+                cmd.Parameters.AddWithValue("$a",account ?? "");
+                cmd.Parameters.AddWithValue("$t",new DateTimeOffset(DateTime.Today.AddDays(1-days)).ToUnixTimeSeconds());
+                using var r=cmd.ExecuteReader();
+                while(r.Read())
+                {
+                    var s=JsonSerializer.Deserialize<AntigravitySnapshot>(r.GetString(0));
+                    if(s==null)continue;
+                    var ts=s.CapturedAt.ToUnixTimeSeconds();
+                    foreach(var g in s.Groups)
+                    {
+                        if(!map.TryGetValue(g.Key,out var entry)) { entry=(g.Label,[]); map[g.Key]=entry; }
+                        entry.Points.Add(new(ts,g.FiveHour?.Remaining,g.Week?.Remaining,g.FiveHour?.Reset,g.Week?.Reset));
+                    }
+                }
+            }
+            return map.Select(kv=>new AntigravityGroupHistory(kv.Key,kv.Value.Label,kv.Value.Points)).ToList();
+        }
+    }
     public void Prune()
     {
-        lock(gate) { using var db=Open();var day=DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd");Exec(db,"DELETE FROM daily WHERE day < $d; DELETE FROM quotas WHERE time < $t",("$d",day),("$t",DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeSeconds())); }
+        lock(gate) { using var db=Open();var day=DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd");var cutoff=DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeSeconds();Exec(db,"DELETE FROM daily WHERE day < $d; DELETE FROM quotas WHERE time < $t; DELETE FROM antigravity_quotas WHERE time < $t",("$d",day),("$t",cutoff)); }
     }
 }

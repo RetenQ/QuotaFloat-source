@@ -9,6 +9,7 @@ public sealed class MonitorService : IAsyncDisposable
 {
     public Settings Settings {get;}
     public UsageStore Store {get;}
+    public AntigravityMonitor Antigravity {get;}
     public QuotaSnapshot? Snapshot {get;private set;}
     public string? Account {get;private set;}
     public string Status {get;private set;}="正在连接 Codex…";
@@ -30,14 +31,19 @@ public sealed class MonitorService : IAsyncDisposable
     {
         this.sessionFactory=sessionFactory ?? (()=>new CodexClient());
         Settings=settings;Store=new UsageStore(Path.Combine(Settings.DataDirectory,"usage.db"));
+        Antigravity=new AntigravityMonitor(Settings,Store,NotifyChanged);
         if(settings.LastAccount!=null){Snapshot=Store.LastSnapshot(settings.LastAccount);if(Snapshot!=null)Status="上次账号缓存 · 正在确认登录";}
         timer.Tick+=async(_,_)=>await TickAsync();
     }
+    public bool CodexHasWarning(DateTimeOffset now)=>
+        QuotaAlerts.IsLow(Snapshot?.FiveHour,now)
+        || QuotaAlerts.IsLow(Snapshot?.Week,now)
+        || QuotaAlerts.IsResetExpiring(Snapshot?.Resets,now);
     public async Task TickAsync()
     {
         try
         {
-            NotifyChanged();if(Suspended)return;
+            Antigravity.Tick();if(Suspended)return;
             var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
             {expiredAttempted=expired;await RefreshAsync();}
@@ -49,7 +55,7 @@ public sealed class MonitorService : IAsyncDisposable
             NotifyChanged();
         }
     }
-    public void Start(){timer.Start();_ = RefreshAsync();}
+    public void Start(){Antigravity.Start();timer.Start();_ = RefreshAsync();}
     public Task RefreshAsync(bool history=false)
     { if(Busy)return refreshTask ?? Task.CompletedTask;refreshTask=RefreshCoreAsync(history);return refreshTask; }
     private async Task RefreshCoreAsync(bool forceHistory)
@@ -114,5 +120,5 @@ public sealed class MonitorService : IAsyncDisposable
         }
         catch(Exception e) when(e is InvalidOperationException or Win32Exception) { }
     }
-    public async ValueTask DisposeAsync(){timer.Stop();stop.Cancel();if(refreshTask!=null)await refreshTask;stop.Dispose();}
+    public async ValueTask DisposeAsync(){Antigravity.Dispose();timer.Stop();stop.Cancel();if(refreshTask!=null)await refreshTask;stop.Dispose();}
 }

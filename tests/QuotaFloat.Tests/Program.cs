@@ -111,6 +111,101 @@ var fake=new FakeSession();await using(var monitor=new QuotaFloat.MonitorService
     Check(monitor.Verified && monitor.Status.StartsWith("已更新") && File.ReadAllText(QuotaFloat.Diagnostics.FilePath).Contains("view.changed"),"timer records broken views without interrupting data refresh");
     await monitor.RefreshAsync();Check(monitor.Verified && !monitor.Busy,"refresh stays usable after a timer view failure");
 }
+
+// Antigravity tests
+var agNow=DateTimeOffset.FromUnixTimeSeconds(1800000000);
+var agPayload=J($$"""
+{
+  "email":"User@Example.COM",
+  "plan_tier":"Pro",
+  "quota":{
+    "gpt-weekly":{"remaining_fraction":0.85,"reset_time":"2026-12-06T00:00:00Z"},
+    "claude-5h":{"remaining_fraction":0.15,"reset_in_seconds":3600},
+    "claude-weekly":{"remaining_fraction":0.60,"reset_in_seconds":400000},
+    "gemini-weekly":{"remaining_fraction":0.92,"reset_in_seconds":500000},
+    "gemini-5h":{"remaining_fraction":0.75,"reset_in_seconds":7200}
+  }
+}
+""");
+var agSnap=AntigravitySnapshot.Parse(agPayload,agNow)!;
+Check(agSnap!=null && agSnap.Plan=="Pro" && !agSnap.Account.Contains("example.com",StringComparison.OrdinalIgnoreCase),"antigravity parses plan and hashes email");
+Check(agSnap!.Groups.Select(g=>g.Key).SequenceEqual(["gemini","claude","gpt"]),"antigravity groups ordered and classified by type");
+Check(Math.Abs((agSnap.Groups[0].FiveHour?.Remaining ?? -1)-75)<0.01 && Math.Abs((agSnap.Groups[0].Week?.Remaining ?? -1)-92)<0.01,"antigravity gemini 5h and weekly mapped");
+Check(agSnap.Groups[2].FiveHour==null && Math.Abs((agSnap.Groups[2].Week?.Remaining ?? -1)-85)<0.01,"antigravity partial group keeps missing 5h as null");
+Check(QuotaAlerts.IsLow(agSnap.Groups[1].FiveHour,agNow) && !QuotaAlerts.IsLow(agSnap.Groups[0].FiveHour,agNow),"antigravity low quota warning applies per group");
+Check(AntigravitySnapshot.Parse(J("""{"email":"a@b.com","quota":{}}"""))==null,"empty antigravity quota object returns null");
+var mergedSnap=AntigravitySnapshot.Parse(J("""{"quota":{"gemini-pro-5h":{"remaining_fraction":0.4,"reset_in_seconds":3000},"gemini-5h":{"remaining_fraction":0.9,"reset_in_seconds":3000},"gemini-extra-5h":{"remaining_fraction":0.2,"reset_in_seconds":3000}}}"""),agNow)!;
+Check(mergedSnap.Groups.Any(g=>g.Key=="gemini" && Math.Abs((g.FiveHour?.Remaining ?? 0)-90)<0.01),"distinct gemini sub-groups keep separate or exact keys");
+var stricterSnap=AntigravitySnapshot.Parse(J("""{"quota":{"gemini-5h":{"remaining_fraction":0.8,"reset_in_seconds":3000},"gemini-five":{"remaining_fraction":0.3,"reset_in_seconds":2500}}}"""),agNow)!;
+Check(stricterSnap.Groups.Single().FiveHour?.Remaining is >=29.9 and <=30.1,"same group duplicate windows pick stricter remaining");
+
+store.SaveAntigravitySnapshot(agSnap);
+store.SaveAntigravitySnapshot(agSnap with{Account="ag-other",Plan="Free"});
+Check(store.LastAntigravitySnapshot(agSnap.Account)?.Groups.Count==3 && store.LastAntigravitySnapshot("ag-other")?.Plan=="Free","antigravity store account isolation");
+var agDash=store.ReadAntigravityDashboard(agSnap.Account,7);
+Check(agDash.Count==3 && agDash.First(h=>h.Key=="gemini").Quotas.Count==1,"antigravity dashboard reads per-group time series");
+store.SaveAntigravitySnapshot(agSnap with{CapturedAt=stamp.AddDays(-100)});store.Prune();
+Check(store.ReadAntigravityDashboard(agSnap.Account,365).Count==3 && store.ReadAntigravityDashboard(agSnap.Account,365).First(h=>h.Key=="gemini").Quotas.Count==1,"antigravity 90-day prune");
+
+var agDir=Path.Combine(dir,"ag-bridge");Directory.CreateDirectory(agDir);
+var agDataDir=Path.Combine(agDir,"data");
+var cliSettingsPath=Path.Combine(agDir,"cli","settings.json");
+var launcherExe=@"C:\Apps\QuotaFloat\QuotaFloat.Launcher.exe";
+var initialInspect=QuotaFloat.Startup.AntigravityBridge.Inspect(launcherExe,agDataDir,cliSettingsPath);
+Check(!initialInspect.Enabled && !initialInspect.CliDirectoryExists,"bridge detects missing CLI directory");
+
+Directory.CreateDirectory(Path.GetDirectoryName(cliSettingsPath)!);
+File.WriteAllText(cliSettingsPath,"""{"model":"Gemini 4 Hydrogen","statusLine":{"type":"command","command":"echo custom-bar","stack_with_default":false}}""");
+var preEnable=QuotaFloat.Startup.AntigravityBridge.Inspect(launcherExe,agDataDir,cliSettingsPath);
+Check(!preEnable.Enabled && preEnable.HasUpstreamCommand,"bridge detects existing custom statusLine before enable");
+
+QuotaFloat.Startup.AntigravityBridge.Enable(launcherExe,agDataDir,cliSettingsPath);
+var postEnable=QuotaFloat.Startup.AntigravityBridge.Inspect(launcherExe,agDataDir,cliSettingsPath);
+Check(postEnable.Enabled && !postEnable.NeedsPathUpdate && postEnable.HasUpstreamCommand,"bridge enables while preserving upstream command");
+Check(File.ReadAllText(cliSettingsPath).Contains("Gemini 4 Hydrogen"),"bridge preserves existing CLI settings keys");
+
+var forwardedOut=QuotaFloat.Startup.AntigravityBridge.ProcessStatusLineInput("""{"email":"secret@corp.com","plan_tier":"Ultra","quota":{"gemini-5h":{"remaining_fraction":0.8,"reset_in_seconds":3600},"claude-weekly":{"remaining_fraction":0.1,"reset_in_seconds":86400}}}""",agDataDir);
+Check((forwardedOut ?? "").Trim()=="custom-bar","bridge forwards stdin to previous custom statusLine command");
+var statusFileText=File.ReadAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir));
+Check(!statusFileText.Contains("secret@corp.com",StringComparison.OrdinalIgnoreCase) && statusFileText.Contains("Ultra"),"bridge status cache omits plain email and retains plan and quota");
+
+var movedInspect=QuotaFloat.Startup.AntigravityBridge.Inspect(@"D:\Moved\QuotaFloat.Launcher.exe",agDataDir,cliSettingsPath);
+Check(movedInspect.Enabled && movedInspect.NeedsPathUpdate,"bridge detects moved launcher path");
+
+QuotaFloat.Startup.AntigravityBridge.Disable(agDataDir,cliSettingsPath);
+var afterDisable=QuotaFloat.Startup.AntigravityBridge.Inspect(launcherExe,agDataDir,cliSettingsPath);
+Check(!afterDisable.Enabled && File.ReadAllText(cliSettingsPath).Contains("echo custom-bar"),"bridge disable restores original custom statusLine");
+
+File.WriteAllText(cliSettingsPath,"{bad-json");
+Check(QuotaFloat.Startup.AntigravityBridge.Inspect(launcherExe,agDataDir,cliSettingsPath).SettingsCorrupted,"bridge reports corrupt settings.json safely");
+File.WriteAllText(cliSettingsPath,"{}");
+QuotaFloat.Startup.AntigravityBridge.Enable(launcherExe,agDataDir,cliSettingsPath);
+
+QuotaFloat.Settings.DataDirectory=agDataDir;
+QuotaFloat.Settings.AntigravityCliSettingsPathOverride=cliSettingsPath;
+await using(var agMon=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake))
+{
+    Check(agMon.Antigravity.Snapshot?.Plan=="Ultra" && agMon.Antigravity.Snapshot.Groups.Count==2,"monitor loads antigravity snapshot from status file");
+    Check(agMon.Antigravity.HasWarning(DateTimeOffset.UtcNow),"monitor reports antigravity low quota warning");
+    File.WriteAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir),"""{"accountHash":"AG2","plan_tier":"Free","capturedAt":"2020-01-01T00:00:00Z","quota":{"gemini-weekly":{"remaining_fraction":0.1,"reset_time":"2020-01-02T00:00:00Z"}}}""");
+    agMon.Antigravity.Refresh();
+    Check(agMon.Antigravity.Snapshot?.Account=="AG2" && agMon.Antigravity.Status.Contains("已过刷新时间") && agMon.Antigravity.Snapshot.Groups[0].Week?.Remaining is >=9.9 and <=10.1,"expired antigravity window never fabricates 100 percent");
+}
+
+var builtLauncher=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","..","..","..","src","QuotaFloat.Launcher","bin","Release","net10.0-windows","QuotaFloat.Launcher.exe"));
+if(File.Exists(builtLauncher))
+{
+    var pipeDir=Path.Combine(dir,"ag-pipe");
+    var psi=new System.Diagnostics.ProcessStartInfo(builtLauncher){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+    psi.ArgumentList.Add(QuotaFloat.Startup.AntigravityBridge.ArgumentFlag);
+    psi.ArgumentList.Add(pipeDir);
+    using var lp=System.Diagnostics.Process.Start(psi)!;
+    lp.StandardInput.Write("""{"email":"pipe@test.com","plan_tier":"Pro","quota":{"gemini-5h":{"remaining_fraction":0.5,"reset_in_seconds":1800}}}""");
+    lp.StandardInput.Close();
+    lp.WaitForExit(5000);
+    Check(lp.ExitCode==0 && File.Exists(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(pipeDir)),"launcher --agy-statusline handles stdin pipe end-to-end");
+}
+
 Console.WriteLine($"ALL {passed} CHECKS PASSED");
 
 sealed class FakeSession : ICodexSession

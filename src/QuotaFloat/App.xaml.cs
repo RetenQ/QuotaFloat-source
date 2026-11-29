@@ -28,7 +28,11 @@ public partial class App : Application
         var verify=verifyUi || e.Args.Length==2 && e.Args[0]=="--verify";
         try
         {
-            if(verify)Settings.DataDirectory=Path.Combine(Path.GetFullPath(e.Args[1]),"data");
+            if(verify)
+            {
+                Settings.DataDirectory=Path.Combine(Path.GetFullPath(e.Args[1]),"data");
+                Settings.AntigravityCliSettingsPathOverride=Path.Combine(Settings.DataDirectory,"antigravity-cli-settings.json");
+            }
             mutex=new Mutex(true,verify?"Local\\QuotaFloat.Verification":"Local\\QuotaFloat.Main",out ownsMutex);
             if(!ownsMutex){try{using var signal=EventWaitHandle.OpenExisting("Local\\QuotaFloat.Show");signal.Set();}catch(WaitHandleCannotBeOpenedException){}Shutdown();return;}
             if(!verify){showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\QuotaFloat.Show");showRegistration=ThreadPool.RegisterWaitForSingleObject(showEvent,(_,_)=>Dispatcher.BeginInvoke(()=>{if(!Exiting && Widget!=null)Widget.Restore();}),null,Timeout.Infinite,false);}
@@ -66,12 +70,12 @@ public partial class App : Application
     private void CreateTray()
     {
         using var iconStream=GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
-        tray=new System.Windows.Forms.NotifyIcon{Icon=new System.Drawing.Icon(iconStream),Text="额度浮窗 · Codex / Work",Visible=true};
+        tray=new System.Windows.Forms.NotifyIcon{Icon=new System.Drawing.Icon(iconStream),Text="额度浮窗 · Codex / Antigravity",Visible=true};
         tray.DoubleClick+=(_,_)=>Widget.Restore();var menu=new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails());menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAsync();});menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
+        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails(service.Settings.ActiveProvider=="antigravity"?"Antigravity":null));menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAsync();service.Antigravity.Refresh();});menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
     }
-    public void ShowDetails()
-    {if(Exiting)return;if(details==null){details=new DetailsWindow(service,this);details.Closed+=(_,_)=>{details=null;service.Visible=Widget.IsVisible;};details.Show();}else{details.WindowState=WindowState.Normal;details.Activate();}service.Visible=true;_ = service.RefreshAsync(true);}
+    public void ShowDetails(string? initialTab=null)
+    {if(Exiting)return;if(details==null){details=new DetailsWindow(service,this,initialTab);details.Closed+=(_,_)=>{details=null;service.Visible=Widget.IsVisible;};details.Show();}else{if(initialTab!=null)details.SelectTab(initialTab);details.WindowState=WindowState.Normal;details.Activate();}service.Visible=true;_ = service.RefreshAsync(true);service.Antigravity.Refresh();}
     public void ShowSettings()
     {if(Exiting)return;if(settingsWindow==null){settingsWindow=new SettingsWindow(this,service);settingsWindow.Closed+=(_,_)=>settingsWindow=null;settingsWindow.Show();}else settingsWindow.Activate();}
     private void ThemeChanged(object sender,UserPreferenceChangedEventArgs e)=>Dispatcher.BeginInvoke(()=>{if(Exiting)return;Ui.ApplyTheme();Widget.Build();details?.Render();});
@@ -109,11 +113,14 @@ public partial class App : Application
         Ui.ApplyTheme(false);Widget.Build();Widget.PreviewSnapshot(preview);await Task.Delay(200);Capture(Widget,Path.Combine(directory,"widget-mini-alerts-light.png"));
         Widget.PreviewSnapshot(preview with{FiveHour=new(0,300,previewNow.AddHours(2).ToUnixTimeSeconds()),Week=new(0,10080,previewNow.AddDays(6).ToUnixTimeSeconds()),Resets=new(12,null,null,false)});await Task.Delay(200);Capture(Widget,Path.Combine(directory,"widget-mini-full.png"));
         Widget.ToggleMini();Ui.ApplyTheme(true);Widget.Build();
+        service.Settings.ActiveProvider="antigravity";Widget.Build();await Task.Delay(250);Capture(Widget,Path.Combine(directory,"widget-antigravity-dark.png"));
+        service.Settings.ActiveProvider="codex";Widget.Build();
         details=new DetailsWindow(service,this);details.Show();await Task.Delay(400);Capture(details,Path.Combine(directory,"details-dark.png"));
         Ui.ApplyTheme(false);details.Render();await Task.Delay(400);Capture(details,Path.Combine(directory,"details-light.png"));
         details.ScrollToBottom();await Task.Delay(250);Capture(details,Path.Combine(directory,"details-official-history.png"));
         if(measure)measurements.Add(await MeasureAsync("details"));
-        details.SetTabForVerification("普通聊天");await Task.Delay(200);Capture(details,Path.Combine(directory,"chatgpt-unavailable.png"));details.Close();details=null;
+        details.SetTabForVerification("普通聊天");await Task.Delay(200);Capture(details,Path.Combine(directory,"chatgpt-unavailable.png"));
+        details.SetTabForVerification("Antigravity");await Task.Delay(200);Capture(details,Path.Combine(directory,"details-antigravity.png"));details.Close();details=null;
         ShowSettings();await Task.Delay(200);Capture(settingsWindow!,Path.Combine(directory,"settings.png"));settingsWindow!.Close();
         Widget.ToTray();Widget.Restore();await service.RefreshAsync();await Task.Delay(200);
         Widget.ToTray();if(measure)measurements.Add(await MeasureAsync("tray"));

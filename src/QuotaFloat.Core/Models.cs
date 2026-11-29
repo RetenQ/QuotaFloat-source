@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,6 +11,7 @@ public static class Json
     public static string? Str(this JsonElement e) => e.ValueKind == JsonValueKind.String ? e.GetString() : null;
     public static long? Num(this JsonElement e) => e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var n) ? n : null;
     public static double? Double(this JsonElement e) => e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out var n) ? n : null;
+    public static bool? Bool(this JsonElement e) => e.ValueKind == JsonValueKind.True ? true : e.ValueKind == JsonValueKind.False ? false : null;
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }
 public record QuotaWindow(double Used, int Minutes, long Reset)
@@ -65,3 +67,155 @@ public record QuotaSnapshot(string Account, string Plan, DateTimeOffset Captured
 public record DayUsage(string Day, long Tokens);
 public record QuotaPoint(long Time, double? Five, double? Week, long? FiveReset, long? WeekReset);
 public record DashboardData(List<DayUsage> OfficialDays, List<QuotaPoint> Quotas);
+public record AntigravityQuotaGroup(string Key, string Label, QuotaWindow? FiveHour, QuotaWindow? Week, bool Disabled = false);
+public record AntigravityGroupHistory(string Key, string Label, List<QuotaPoint> Quotas);
+public record AntigravitySnapshot(string Account, string Plan, DateTimeOffset CapturedAt, List<AntigravityQuotaGroup> Groups)
+{
+    private static readonly string[] WindowSuffixes =
+    [
+        "-five-hour", "_five_hour", "-five_hour", "_five-hour", "-five", "_five",
+        "-weekly", "_weekly", "-week", "_week", "-5h", "_5h", "-7d", "_7d",
+        "-session", "_session", "-hourly", "_hourly", "-quota", "_quota", "-limit", "_limit"
+    ];
+
+    public static AntigravitySnapshot? Parse(JsonElement payload, DateTimeOffset? capturedAtOverride = null)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return null;
+        var quotaObj = payload.Get("quota");
+        if (quotaObj.ValueKind != JsonValueKind.Object) return null;
+
+        var capturedAt = capturedAtOverride ?? ParseCapturedAt(payload) ?? DateTimeOffset.UtcNow;
+        var account = ResolveAccountKey(payload);
+        var plan = payload.Get("plan_tier").Str();
+        if (string.IsNullOrWhiteSpace(plan)) plan = "Antigravity";
+
+        var groups = new Dictionary<string, AntigravityQuotaGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in quotaObj.EnumerateObject())
+        {
+            if (entry.Value.ValueKind != JsonValueKind.Object) continue;
+            var frac = entry.Value.Get("remaining_fraction").Double();
+            if (frac is not double fraction || !double.IsFinite(fraction)) continue;
+
+            var reset = ParseResetTime(entry.Value, capturedAt);
+            if (reset is not > 0) continue;
+
+            var disabled = entry.Value.Get("disabled").Bool() == true;
+            var used = Math.Clamp((1.0 - Math.Clamp(fraction, 0.0, 1.0)) * 100.0, 0.0, 100.0);
+            var isFiveHour = IsFiveHourBucket(entry.Name, reset.Value, capturedAt);
+            var window = new QuotaWindow(used, isFiveHour ? 300 : 10080, reset.Value);
+            var (groupKey, groupLabel) = ClassifyGroup(entry.Name);
+
+            if (groups.TryGetValue(groupKey, out var existing))
+            {
+                var five = isFiveHour ? PickStricter(existing.FiveHour, window) : existing.FiveHour;
+                var week = !isFiveHour ? PickStricter(existing.Week, window) : existing.Week;
+                groups[groupKey] = existing with { FiveHour = five, Week = week, Disabled = existing.Disabled && disabled };
+            }
+            else
+            {
+                groups[groupKey] = new AntigravityQuotaGroup(groupKey, groupLabel, isFiveHour ? window : null, isFiveHour ? null : window, disabled);
+            }
+        }
+
+        if (groups.Count == 0) return null;
+        var ordered = groups.Values
+            .OrderBy(g => GroupPriority(g.Key))
+            .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new AntigravitySnapshot(account, plan.Trim(), capturedAt, ordered);
+    }
+
+    public static string ResolveAccountKey(JsonElement payload)
+    {
+        var hashed = payload.Get("accountHash").Str();
+        if (!string.IsNullOrWhiteSpace(hashed)) return hashed.Trim();
+        var email = payload.Get("email").Str();
+        var normalized = string.IsNullOrWhiteSpace(email) ? "default" : email.Trim().ToLowerInvariant();
+        return Json.Hash("antigravity|" + normalized);
+    }
+
+    private static DateTimeOffset? ParseCapturedAt(JsonElement payload)
+    {
+        var str = payload.Get("capturedAt").Str() ?? payload.Get("captured_at").Str();
+        if (!string.IsNullOrWhiteSpace(str) && DateTimeOffset.TryParse(str, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+            return parsed;
+        var unix = payload.Get("capturedAtUnix").Num();
+        return unix is > 0 ? DateTimeOffset.FromUnixTimeSeconds(unix.Value) : null;
+    }
+
+    private static long? ParseResetTime(JsonElement bucket, DateTimeOffset capturedAt)
+    {
+        var resetStr = bucket.Get("reset_time").Str();
+        if (!string.IsNullOrWhiteSpace(resetStr) && DateTimeOffset.TryParse(resetStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+            return dt.ToUnixTimeSeconds();
+        var secs = bucket.Get("reset_in_seconds").Num();
+        return secs is >= 0 ? capturedAt.ToUnixTimeSeconds() + secs.Value : null;
+    }
+
+    private static bool IsFiveHourBucket(string bucketId, long resetUnix, DateTimeOffset capturedAt)
+    {
+        var lower = bucketId.ToLowerInvariant();
+        if (lower.Contains("weekly") || lower.Contains("week") || lower.Contains("7d") || lower.Contains("10080")) return false;
+        if (lower.Contains("5h") || lower.Contains("five") || lower.Contains("session") || lower.Contains("hourly") || lower.Contains("300")) return true;
+        var delta = resetUnix - capturedAt.ToUnixTimeSeconds();
+        return delta > 0 && delta <= 6 * 3600;
+    }
+
+    private static (string Key, string Label) ClassifyGroup(string bucketId)
+    {
+        var stem = bucketId.Trim().ToLowerInvariant();
+        bool trimmed;
+        do
+        {
+            trimmed = false;
+            foreach (var suffix in WindowSuffixes)
+            {
+                if (stem.EndsWith(suffix, StringComparison.Ordinal) && stem.Length > suffix.Length)
+                {
+                    stem = stem[..^suffix.Length];
+                    trimmed = true;
+                    break;
+                }
+            }
+        } while (trimmed);
+
+        stem = stem.Trim('-', '_', ' ');
+        if (string.IsNullOrEmpty(stem)) stem = "antigravity";
+
+        return stem switch
+        {
+            "gemini" or "google" => ("gemini", "Gemini"),
+            "gemini-pro" or "gemini_pro" => ("gemini-pro", "Gemini Pro"),
+            "gemini-flash" or "gemini_flash" => ("gemini-flash", "Gemini Flash"),
+            "claude" or "anthropic" => ("claude", "Claude"),
+            "gpt" or "openai" or "gpt-oss" or "gpt_oss" => ("gpt", "GPT"),
+            "partner" or "third-party" or "third_party" => ("partner", "第三方模型"),
+            _ => (stem, FormatDisplayLabel(stem))
+        };
+    }
+
+    private static string FormatDisplayLabel(string stem)
+    {
+        var parts = stem.Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', parts.Select(p => p.Length == 0 ? p : char.ToUpperInvariant(p[0]) + p[1..]));
+    }
+
+    private static QuotaWindow PickStricter(QuotaWindow? current, QuotaWindow candidate)
+    {
+        if (current == null) return candidate;
+        if (candidate.Remaining < current.Remaining) return candidate;
+        if (Math.Abs(candidate.Remaining - current.Remaining) < 1e-6 && candidate.Reset < current.Reset) return candidate;
+        return current;
+    }
+
+    private static int GroupPriority(string key) => key switch
+    {
+        "gemini" => 0,
+        "gemini-pro" => 1,
+        "gemini-flash" => 2,
+        "claude" => 3,
+        "gpt" => 4,
+        "partner" => 5,
+        _ => 10
+    };
+}

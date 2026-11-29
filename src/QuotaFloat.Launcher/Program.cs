@@ -4,6 +4,16 @@ using QuotaFloat.Startup;
 
 var launcherPath = Path.Combine(AppContext.BaseDirectory, "QuotaFloat.Launcher.exe");
 var widgetPath = Path.Combine(AppContext.BaseDirectory, "QuotaFloat.exe");
+if (args.Length >= 1 && args[0] == AntigravityBridge.ArgumentFlag)
+{
+    var dataDir = args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1])
+        ? args[1]
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QuotaFloat");
+    var input = Console.In.ReadToEnd();
+    var forwarded = AntigravityBridge.ProcessStatusLineInput(input, dataDir);
+    if (!string.IsNullOrEmpty(forwarded)) Console.Out.Write(forwarded);
+    return;
+}
 try
 {
     if (args.Length == 2 && args[0] == "--probe")

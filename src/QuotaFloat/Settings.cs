@@ -8,8 +8,12 @@ public sealed class Settings
     public double? Top {get;set;}
     public bool Mini {get;set;}
     public bool Topmost {get;set;}=true;
+    public string ActiveProvider {get;set;}="codex";
     public string? LastAccount {get;set;}
+    public string? LastAntigravityAccount {get;set;}
     public static string DataDirectory {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QuotaFloat");
+    public static string? AntigravityCliSettingsPathOverride {get;set;}
+    public static string LauncherPath => Path.Combine(AppContext.BaseDirectory,"QuotaFloat.Launcher.exe");
     private static string FilePath=>Path.Combine(DataDirectory,"settings.json");
     public static Settings Load()
     {
