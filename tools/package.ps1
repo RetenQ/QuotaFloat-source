@@ -29,6 +29,8 @@ $publishArgs = @('-c','Release','-r','win-x64','--self-contained','true','-p:Pub
 if ($LASTEXITCODE -ne 0) { throw 'Widget publish failed.' }
 & $sdk publish (Join-Path $root 'src\QuotaFloat.Launcher\QuotaFloat.Launcher.csproj') @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed.' }
+& $sdk publish (Join-Path $root 'src\QuotaFloat.StatusLine\QuotaFloat.StatusLine.csproj') @publishArgs
+if ($LASTEXITCODE -ne 0) { throw 'StatusLine publish failed.' }
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install.ps1') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install.cmd') -Destination $stage
@@ -41,7 +43,7 @@ Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $bin
 Copy-Item -LiteralPath (Join-Path $root 'licenses') -Destination $bin -Recurse -Force
 
-foreach ($required in @('QuotaFloat.exe','QuotaFloat.Launcher.exe','QuotaFloat.runtimeconfig.json','QuotaFloat.Launcher.runtimeconfig.json','e_sqlite3.dll')) {
+foreach ($required in @('QuotaFloat.exe','QuotaFloat.Launcher.exe','QuotaFloat.StatusLine.exe','QuotaFloat.runtimeconfig.json','QuotaFloat.Launcher.runtimeconfig.json','QuotaFloat.StatusLine.runtimeconfig.json','e_sqlite3.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $bin $required) -PathType Leaf)) { throw ('Missing package file: ' + $required) }
 }
 $runtime = Get-Content -LiteralPath (Join-Path $bin 'QuotaFloat.runtimeconfig.json') -Raw | ConvertFrom-Json

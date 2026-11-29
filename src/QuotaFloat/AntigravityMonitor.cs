@@ -41,7 +41,7 @@ public sealed class AntigravityMonitor : IDisposable
             }
         }
 
-        BridgeStatus = AntigravityBridge.Inspect(Settings.LauncherPath, Settings.DataDirectory, this.cliSettingsPath);
+        BridgeStatus = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, this.cliSettingsPath);
         ReloadFromStatusFile(notify: false);
     }
 
@@ -71,13 +71,13 @@ public sealed class AntigravityMonitor : IDisposable
 
     public void Refresh()
     {
-        BridgeStatus = AntigravityBridge.Inspect(Settings.LauncherPath, Settings.DataDirectory, cliSettingsPath);
+        BridgeStatus = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, cliSettingsPath);
         ReloadFromStatusFile(notify: true);
     }
 
     public void Tick()
     {
-        BridgeStatus = AntigravityBridge.Inspect(Settings.LauncherPath, Settings.DataDirectory, cliSettingsPath);
+        BridgeStatus = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, cliSettingsPath);
         UpdateStatus(DateTimeOffset.UtcNow);
         notifyChanged();
     }

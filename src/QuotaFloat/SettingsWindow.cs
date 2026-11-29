@@ -74,7 +74,7 @@ public sealed class SettingsWindow : Window
 
     private void RefreshBridgeUi()
     {
-        var st = AntigravityBridge.Inspect(Settings.LauncherPath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
+        var st = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
         if (st.SettingsCorrupted)
         {
             agStatusText.Text = "检测到 ~/.gemini/antigravity-cli/settings.json 格式异常，请修复后再接入。";
@@ -108,13 +108,13 @@ public sealed class SettingsWindow : Window
     {
         try
         {
-            var st = AntigravityBridge.Inspect(Settings.LauncherPath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
+            var st = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
             if (st.SettingsCorrupted)
             {
                 RefreshBridgeUi();
                 return;
             }
-            AntigravityBridge.Enable(Settings.LauncherPath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
+            AntigravityBridge.Enable(Settings.StatusLinePath, Settings.DataDirectory, Settings.AntigravityCliSettingsPathOverride);
             service.Antigravity.Refresh();
             RefreshBridgeUi();
         }

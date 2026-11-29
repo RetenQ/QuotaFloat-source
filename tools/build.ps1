@@ -15,6 +15,8 @@ if ($Test) {
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
 & $sdk publish (Join-Path $root 'src\QuotaFloat.Launcher\QuotaFloat.Launcher.csproj') -c Release -r win-x64 --self-contained false -o (Join-Path $root 'artifacts\QuotaFloat-win-x64')
 if ($LASTEXITCODE -ne 0) { throw 'Launcher publish failed' }
+& $sdk publish (Join-Path $root 'src\QuotaFloat.StatusLine\QuotaFloat.StatusLine.csproj') -c Release -r win-x64 --self-contained false -o (Join-Path $root 'artifacts\QuotaFloat-win-x64')
+if ($LASTEXITCODE -ne 0) { throw 'StatusLine publish failed' }
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $root 'artifacts\QuotaFloat-win-x64\使用说明.md')
 Copy-Item -LiteralPath (Join-Path $root '验证报告.md') -Destination (Join-Path $root 'artifacts\QuotaFloat-win-x64\验证报告.md')
 Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $root 'artifacts\QuotaFloat-win-x64\THIRD_PARTY_NOTICES.md')

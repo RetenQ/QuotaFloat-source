@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -193,7 +194,32 @@ public static class AntigravityBridge
         return ForwardToUpstreamCommand(upstreamCmd, rawInput);
     }
 
-    private static string BuildCommand(string launcherPath) => $"\"{launcherPath}\" {ArgumentFlag}";
+    private static string BuildCommand(string executablePath)
+    {
+        var resolved = executablePath.Trim().Trim('"');
+        if (resolved.Any(char.IsWhiteSpace) && OperatingSystem.IsWindows())
+        {
+            var shortPath = TryGetShortPath(resolved);
+            if (!string.IsNullOrWhiteSpace(shortPath) && !shortPath.Any(char.IsWhiteSpace))
+            {
+                resolved = shortPath;
+            }
+        }
+        return resolved.Any(char.IsWhiteSpace)
+            ? $"\"{resolved}\" {ArgumentFlag}"
+            : $"{resolved} {ArgumentFlag}";
+    }
+
+    private static string? TryGetShortPath(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var buffer = new char[1024];
+        var len = GetShortPathNameW(path, buffer, (uint)buffer.Length);
+        return len > 0 && len < buffer.Length ? new string(buffer, 0, (int)len) : null;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetShortPathNameW(string lpszLongPath, [Out] char[] lpszShortPath, uint cchBuffer);
 
     private static JsonObject? ReadPreviousStatusLine(string dataDirectory)
     {

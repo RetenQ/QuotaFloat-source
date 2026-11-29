@@ -206,6 +206,21 @@ if(File.Exists(builtLauncher))
     Check(lp.ExitCode==0 && File.Exists(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(pipeDir)),"launcher --agy-statusline handles stdin pipe end-to-end");
 }
 
+var builtStatusLine=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","..","..","..","src","QuotaFloat.StatusLine","bin","Release","net10.0","QuotaFloat.StatusLine.exe"));
+if(File.Exists(builtStatusLine))
+{
+    var cmdPipeDir=Path.Combine(dir,"ag-cmd-pipe");
+    var psi=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+    psi.ArgumentList.Add("/d");
+    psi.ArgumentList.Add("/c");
+    psi.ArgumentList.Add($"{builtStatusLine} {QuotaFloat.Startup.AntigravityBridge.ArgumentFlag} {cmdPipeDir}");
+    using var sp=System.Diagnostics.Process.Start(psi)!;
+    sp.StandardInput.Write("""{"email":"cmd@test.com","plan_tier":"Pro","quota":{"gemini-5h":{"remaining_fraction":0.6,"reset_in_seconds":1800}}}""");
+    sp.StandardInput.Close();
+    sp.WaitForExit(5000);
+    Check(sp.ExitCode==0 && File.Exists(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(cmdPipeDir)),"statusLine console exe handles cmd /d /c stdin pipe end-to-end");
+}
+
 Console.WriteLine($"ALL {passed} CHECKS PASSED");
 
 sealed class FakeSession : ICodexSession

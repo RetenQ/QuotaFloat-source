@@ -14,6 +14,7 @@ public sealed class Settings
     public static string DataDirectory {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QuotaFloat");
     public static string? AntigravityCliSettingsPathOverride {get;set;}
     public static string LauncherPath => Path.Combine(AppContext.BaseDirectory,"QuotaFloat.Launcher.exe");
+    public static string StatusLinePath => Path.Combine(AppContext.BaseDirectory,"QuotaFloat.StatusLine.exe");
     private static string FilePath=>Path.Combine(DataDirectory,"settings.json");
     public static Settings Load()
     {

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>QuotaFloat.StatusLine</AssemblyName>
+    <Product>额度浮窗状态桥接</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/AntigravityBridge.cs" Link="AntigravityBridge.cs" />
+  </ItemGroup>
+</Project>
