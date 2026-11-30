@@ -200,18 +200,14 @@ public sealed class WidgetWindow : Window
                 {
                     var empty = new StackPanel { Margin = new Thickness(0, 4, 0, 6) };
                     empty.Children.Add(Ui.Text("暂未获取 Antigravity 额度", 12, "Ink", true));
-                    var hintText = service.Antigravity.BridgeEnabled
-                        ? "已接入 agy CLI，运行一次 agy 终端会话后将自动同步各类型额度与刷新时间。"
-                        : "需在设置中接入 agy CLI statusLine 钩子，方可在运行 agy 时自动同步额度。";
+                    var hintText = AntigravityClient.FindExecutable() != null
+                        ? "支持通过 agy -p \"/usage\" 后台自动查询；首次使用请确保已在终端运行 agy 登录 Google 账号。"
+                        : "请先安装并登录 agy CLI，即可自动定时获取官方额度（即使仅在桌面端或 IDE 对话也会自动更新）。";
                     var hint = Ui.Text(hintText, 10, "Muted");
                     hint.TextWrapping = TextWrapping.Wrap;
                     hint.Margin = new Thickness(0, 5, 0, 8);
                     empty.Children.Add(hint);
-                    var actionBtn = Ui.Btn(service.Antigravity.BridgeEnabled ? "查看详情" : "去设置接入", () =>
-                    {
-                        if (service.Antigravity.BridgeEnabled) app.ShowDetails("Antigravity");
-                        else app.ShowSettings();
-                    });
+                    var actionBtn = Ui.Btn("立即查询", () => { _ = service.Antigravity.RefreshAsync(); });
                     actionBtn.FontSize = 10;
                     actionBtn.Padding = new Thickness(8, 3, 8, 3);
                     actionBtn.HorizontalAlignment = HorizontalAlignment.Left;
@@ -257,7 +253,7 @@ public sealed class WidgetWindow : Window
                 DockPanel.SetDock(details, Dock.Right);
                 footer.Children.Add(details);
 
-                var refresh = Ui.Btn("↻", () => service.Antigravity.Refresh(), "重新读取 agy CLI 状态");
+                var refresh = Ui.Btn("↻", () => { _ = service.Antigravity.RefreshAsync(); }, "立即查询 Antigravity 官方额度");
                 refresh.Padding = new Thickness(3, 0, 6, 0);
                 DockPanel.SetDock(refresh, Dock.Left);
                 footer.Children.Add(refresh);
@@ -480,7 +476,7 @@ public sealed class WidgetWindow : Window
 
         if (agPlanValue != null) agPlanValue.Text = ag?.Plan ?? "—";
         status.Text = service.Antigravity.Status;
-        status.ToolTip = service.Antigravity.Status + "\n" + (ag == null ? "" : $"同步时间：{ag.CapturedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n") + "数据来源：agy CLI statusLine 官方输出";
+        status.ToolTip = service.Antigravity.Status + "\n" + (ag == null ? "" : $"同步时间：{ag.CapturedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n") + "数据来源：agy -p \"/usage\" 与 statusLine 官方输出";
     }
 
     private static void SetWarning(TextBlock mark, bool visible, string tooltip)
@@ -508,7 +504,7 @@ public sealed class WidgetWindow : Window
 
     public void ToggleMini() { service.Settings.Mini = !service.Settings.Mini; Build(); ClampPosition(); service.Settings.Save(); }
     public void ToTray() { service.Visible = app.DetailsVisible; Hide(); service.Settings.Save(); }
-    public void Restore() { if (app.Exiting) return; Show(); service.Visible = true; ClampPosition(); Activate(); if (!service.Busy) _ = service.RefreshAsync(); service.Antigravity.Refresh(); }
+    public void Restore() { if (app.Exiting) return; Show(); service.Visible = true; ClampPosition(); Activate(); if (!service.Busy) _ = service.RefreshAsync(); if (!service.Antigravity.Busy) _ = service.Antigravity.RefreshAsync(); }
 
     private void RestorePosition()
     {

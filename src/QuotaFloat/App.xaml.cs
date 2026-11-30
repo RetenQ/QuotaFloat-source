@@ -36,7 +36,7 @@ public partial class App : Application
             mutex=new Mutex(true,verify?"Local\\QuotaFloat.Verification":"Local\\QuotaFloat.Main",out ownsMutex);
             if(!ownsMutex){try{using var signal=EventWaitHandle.OpenExisting("Local\\QuotaFloat.Show");signal.Set();}catch(WaitHandleCannotBeOpenedException){}Shutdown();return;}
             if(!verify){showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\QuotaFloat.Show");showRegistration=ThreadPool.RegisterWaitForSingleObject(showEvent,(_,_)=>Dispatcher.BeginInvoke(()=>{if(!Exiting && Widget!=null)Widget.Restore();}),null,Timeout.Infinite,false);}
-            Ui.ApplyTheme();service=new MonitorService(Settings.Load());Widget=new WidgetWindow(service,this);MainWindow=Widget;Widget.Show();CreateTray();
+            Ui.ApplyTheme();service=new MonitorService(Settings.Load(),null,verify?()=>new OfflineAntigravitySession():null);Widget=new WidgetWindow(service,this);MainWindow=Widget;Widget.Show();CreateTray();
             SystemEvents.UserPreferenceChanged+=ThemeChanged;SystemEvents.PowerModeChanged+=PowerChanged;SystemEvents.DisplaySettingsChanged+=DisplayChanged;
             DispatcherUnhandledException+=(_,args)=>
             {
@@ -72,15 +72,15 @@ public partial class App : Application
         using var iconStream=GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
         tray=new System.Windows.Forms.NotifyIcon{Icon=new System.Drawing.Icon(iconStream),Text="额度浮窗 · Codex / Antigravity",Visible=true};
         tray.DoubleClick+=(_,_)=>Widget.Restore();var menu=new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails(service.Settings.ActiveProvider=="antigravity"?"Antigravity":null));menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAsync();service.Antigravity.Refresh();});menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
+        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails(service.Settings.ActiveProvider=="antigravity"?"Antigravity":null));menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAllAsync();});menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
     }
     public void ShowDetails(string? initialTab=null)
-    {if(Exiting)return;if(details==null){details=new DetailsWindow(service,this,initialTab);details.Closed+=(_,_)=>{details=null;service.Visible=Widget.IsVisible;};details.Show();}else{if(initialTab!=null)details.SelectTab(initialTab);details.WindowState=WindowState.Normal;details.Activate();}service.Visible=true;_ = service.RefreshAsync(true);service.Antigravity.Refresh();}
+    {if(Exiting)return;if(details==null){details=new DetailsWindow(service,this,initialTab);details.Closed+=(_,_)=>{details=null;service.Visible=Widget.IsVisible;};details.Show();}else{if(initialTab!=null)details.SelectTab(initialTab);details.WindowState=WindowState.Normal;details.Activate();}service.Visible=true;_ = service.RefreshAllAsync(true);}
     public void ShowSettings()
     {if(Exiting)return;if(settingsWindow==null){settingsWindow=new SettingsWindow(this,service);settingsWindow.Closed+=(_,_)=>settingsWindow=null;settingsWindow.Show();}else settingsWindow.Activate();}
     private void ThemeChanged(object sender,UserPreferenceChangedEventArgs e)=>Dispatcher.BeginInvoke(()=>{if(Exiting)return;Ui.ApplyTheme();Widget.Build();details?.Render();});
     private void DisplayChanged(object? sender,EventArgs e)=>Dispatcher.BeginInvoke(()=>{if(!Exiting)Widget.ClampPosition();});
-    private void PowerChanged(object sender,PowerModeChangedEventArgs e)=>Dispatcher.BeginInvoke(()=>{if(Exiting)return;if(e.Mode==PowerModes.Suspend)service.Suspended=true;else if(e.Mode==PowerModes.Resume){service.Suspended=false;_ = service.RefreshAsync();}});
+    private void PowerChanged(object sender,PowerModeChangedEventArgs e)=>Dispatcher.BeginInvoke(()=>{if(Exiting)return;if(e.Mode==PowerModes.Suspend)service.Suspended=true;else if(e.Mode==PowerModes.Resume){service.Suspended=false;_ = service.RefreshAllAsync();}});
     public async void ExitAsync()=>await ExitCoreAsync();
     private async Task ExitCoreAsync()
     {
@@ -137,5 +137,9 @@ public partial class App : Application
     private static void Capture(FrameworkElement element,string path)
     {
         element.UpdateLayout();var dpi=VisualTreeHelper.GetDpi(element);var bmp=new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth*dpi.DpiScaleX),(int)Math.Ceiling(element.ActualHeight*dpi.DpiScaleY),96*dpi.DpiScaleX,96*dpi.DpiScaleY,PixelFormats.Pbgra32);bmp.Render(element);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));using var file=File.Create(path);encoder.Save(file);
+    }
+    private sealed class OfflineAntigravitySession : QuotaFloat.Core.IAntigravitySession
+    {
+        public Task<JsonElement> ReadUsageAsync(CancellationToken ct=default)=>Task.FromException<JsonElement>(new QuotaFloat.Core.AntigravityNotInstalledException());
     }
 }

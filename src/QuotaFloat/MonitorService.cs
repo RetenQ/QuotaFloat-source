@@ -27,11 +27,14 @@ public sealed class MonitorService : IAsyncDisposable
     private Task? refreshTask;
     private bool expiredAttempted;
     private readonly Func<ICodexSession> sessionFactory;
-    public MonitorService(Settings settings,Func<ICodexSession>? sessionFactory=null)
+    public MonitorService(
+        Settings settings,
+        Func<ICodexSession>? sessionFactory=null,
+        Func<IAntigravitySession>? antigravityFactory=null)
     {
         this.sessionFactory=sessionFactory ?? (()=>new CodexClient());
         Settings=settings;Store=new UsageStore(Path.Combine(Settings.DataDirectory,"usage.db"));
-        Antigravity=new AntigravityMonitor(Settings,Store,NotifyChanged);
+        Antigravity=new AntigravityMonitor(Settings,Store,NotifyChanged,antigravityFactory);
         if(settings.LastAccount!=null){Snapshot=Store.LastSnapshot(settings.LastAccount);if(Snapshot!=null)Status="上次账号缓存 · 正在确认登录";}
         timer.Tick+=async(_,_)=>await TickAsync();
     }
@@ -43,7 +46,8 @@ public sealed class MonitorService : IAsyncDisposable
     {
         try
         {
-            Antigravity.Tick();if(Suspended)return;
+            await Antigravity.TickAsync(Visible,Suspended);
+            if(Suspended)return;
             var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
             {expiredAttempted=expired;await RefreshAsync();}
@@ -56,6 +60,7 @@ public sealed class MonitorService : IAsyncDisposable
         }
     }
     public void Start(){Antigravity.Start();timer.Start();_ = RefreshAsync();}
+    public Task RefreshAllAsync(bool history=false)=>Task.WhenAll(RefreshAsync(history),Antigravity.RefreshAsync());
     public Task RefreshAsync(bool history=false)
     { if(Busy)return refreshTask ?? Task.CompletedTask;refreshTask=RefreshCoreAsync(history);return refreshTask; }
     private async Task RefreshCoreAsync(bool forceHistory)

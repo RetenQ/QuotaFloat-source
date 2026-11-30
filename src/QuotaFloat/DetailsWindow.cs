@@ -53,7 +53,7 @@ public sealed class DetailsWindow : Window
             period.Children.Add(b);
             dayButtons[n] = b;
         }
-        var refresh = Ui.Btn("↻ 刷新", () => { _ = service.RefreshAsync(true); service.Antigravity.Refresh(); });
+        var refresh = Ui.Btn("↻ 刷新", () => { _ = service.RefreshAllAsync(true); });
         refresh.Margin = new Thickness(8, 0, 0, 0);
         period.Children.Add(refresh);
         DockPanel.SetDock(period, Dock.Right);
@@ -228,7 +228,7 @@ public sealed class DetailsWindow : Window
         var badge = Ui.Text($"近 {days} 天", 12, "Muted");
         DockPanel.SetDock(badge, Dock.Right);
         intro.Children.Add(badge);
-        intro.Children.Add(Ui.Text($"Antigravity · 订阅 {ag?.Plan ?? "未知"} · 来源 agy CLI statusLine 官方推送", 12, "Muted"));
+        intro.Children.Add(Ui.Text($"Antigravity · 订阅 {ag?.Plan ?? "未知"} · 来源 {service.Antigravity.SourceLabel}", 12, "Muted"));
         body.Children.Add(intro);
 
         if (ag == null || ag.Groups.Count == 0)
@@ -239,17 +239,20 @@ public sealed class DetailsWindow : Window
             statusNote.Margin = new Thickness(0, 14, 0, 8);
             empty.Children.Add(statusNote);
 
-            var guide = Ui.Text("QuotaFloat 通过 Antigravity CLI (agy) 官方提供的 statusLine 钩子获取各模型类型的五小时与每周剩余额度及刷新时间（如已配置其他 statusLine 命令会自动兼容转发）。请先在设置中接入 agy CLI，并在终端运行一次 agy。", 12, "Muted");
+            var guide = Ui.Text("QuotaFloat 支持通过官方 agy -p \"/usage\" 主动后台查询（不消耗模型额度，在桌面端或 IDE 聊天也会自动同步），并可配合 statusLine 钩子在终端运行 agy 时秒级更新。", 12, "Muted");
             guide.TextWrapping = TextWrapping.Wrap;
             guide.MaxWidth = 660;
             guide.HorizontalAlignment = HorizontalAlignment.Left;
             empty.Children.Add(guide);
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
-            var settingsBtn = Ui.Btn("打开设置接入 agy CLI", () => app.ShowSettings());
+            var refreshBtn = Ui.Btn("↻ 立即查询", () => { _ = service.Antigravity.RefreshAsync(); });
+            refreshBtn.Margin = new Thickness(0, 0, 10, 0);
+            btnRow.Children.Add(refreshBtn);
+            var settingsBtn = Ui.Btn("打开设置", () => app.ShowSettings());
             settingsBtn.Margin = new Thickness(0, 0, 10, 0);
             btnRow.Children.Add(settingsBtn);
-            btnRow.Children.Add(Ui.Btn("查看官方文档  ↗", () => Ui.OpenUrl("https://antigravity.google/docs/cli/statusline")));
+            btnRow.Children.Add(Ui.Btn("查看官方文档  ↗", () => Ui.OpenUrl("https://antigravity.google/docs/cli/commands/usage")));
             empty.Children.Add(btnRow);
             body.Children.Add(Ui.Card(empty));
             return;
@@ -290,7 +293,7 @@ public sealed class DetailsWindow : Window
             legend.Margin = new Thickness(0, 6, 0, 0);
             cardStack.Children.Add(legend);
             cardStack.Children.Add(new UsageChart { Quotas = points, DayCount = days, Height = 145 });
-            cardStack.Children.Add(Note("由 agy CLI 会话触发 statusLine 自动记录；仅使用 IDE 或无 CLI 活动期间曲线会留空。"));
+            cardStack.Children.Add(Note("由本工具定时查询 agy /usage 并结合 statusLine 记录，从开始运行时积累。"));
 
             AddCard(cardStack);
         }
@@ -299,7 +302,7 @@ public sealed class DetailsWindow : Window
         var plans = Ui.Btn("Antigravity 套餐与额度说明 ↗", () => Ui.OpenUrl("https://antigravity.google/docs/plans"));
         DockPanel.SetDock(plans, Dock.Right);
         foot.Children.Add(plans);
-        foot.Children.Add(Note("仅官方 statusLine 数据 · 在本机保留 90 天"));
+        foot.Children.Add(Note("仅官方数据 · 在本机保留 90 天"));
         body.Children.Add(foot);
     }
 

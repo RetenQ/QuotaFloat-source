@@ -26,7 +26,7 @@ public sealed class SettingsWindow : Window
         Check("默认使用迷你条", service.Settings.Mini, v => { service.Settings.Mini = v; app.Widget.Build(); service.Settings.Save(); });
         Check("登录 Windows 或重新打开 Codex 时启动", Settings.AutoStart, v => Settings.AutoStart = v);
 
-        var note = Ui.Text("外观跟随系统深浅色。\n\nCodex 可见时每 2 分钟刷新，托盘中每 10 分钟刷新；历史每 30 分钟更新。Antigravity 由 agy CLI statusLine 在终端活动时自动推送。", 12, "Muted");
+        var note = Ui.Text("外观跟随系统深浅色。\n\nCodex 与 Antigravity 可见时每 2 分钟自动刷新，托盘中每 10 分钟刷新；在终端运行 agy CLI 时还可由 statusLine 秒级推送。", 12, "Muted");
         note.TextWrapping = TextWrapping.Wrap;
         note.Margin = new Thickness(0, 18, 0, 14);
         body.Children.Add(note);

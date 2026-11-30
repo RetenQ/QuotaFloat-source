@@ -76,7 +76,7 @@ using(var db=new SqliteConnection($"Data Source={path}"))
 Check(upgraded.LastSnapshot("account")?.FiveHour?.Remaining==65 && upgraded.ReadDashboard("account",30).OfficialDays.Single().Tokens==1235,"upgrade preserves official quota and daily history");
 var reopened=new UsageStore(path);Check(reopened.LastSnapshot("other")?.FiveHour?.Remaining==1,"official-only migration is idempotent");
 QuotaFloat.Settings.DataDirectory=Path.Combine(dir,"monitor");
-var fake=new FakeSession();await using(var monitor=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake))
+var fake=new FakeSession();var fakeAg=new FakeAntigravitySession();await using(var monitor=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake,()=>fakeAg))
 {
     await monitor.RefreshAsync(true);var captured=monitor.Snapshot;
     Check(monitor.Verified && captured?.FiveHour?.Remaining==75 && captured.Resets?.AvailableCount==2 && captured.Resets.NearestExpiryCount==1,"monitor successful refresh with reset credits");
@@ -183,11 +183,23 @@ QuotaFloat.Startup.AntigravityBridge.Enable(launcherExe,agDataDir,cliSettingsPat
 
 QuotaFloat.Settings.DataDirectory=agDataDir;
 QuotaFloat.Settings.AntigravityCliSettingsPathOverride=cliSettingsPath;
-await using(var agMon=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake))
+await using(var agMon=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake,()=>fakeAg))
 {
     Check(agMon.Antigravity.Snapshot?.Plan=="Ultra" && agMon.Antigravity.Snapshot.Groups.Count==2,"monitor loads antigravity snapshot from status file");
     Check(agMon.Antigravity.HasWarning(DateTimeOffset.UtcNow),"monitor reports antigravity low quota warning");
-    File.WriteAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir),"""{"accountHash":"AG2","plan_tier":"Free","capturedAt":"2020-01-01T00:00:00Z","quota":{"gemini-weekly":{"remaining_fraction":0.1,"reset_time":"2020-01-02T00:00:00Z"}}}""");
+    var preservedAccount=agMon.Antigravity.Account;
+    await agMon.Antigravity.RefreshAsync();
+    Check(agMon.Antigravity.Connected && agMon.Antigravity.Account==preservedAccount && agMon.Antigravity.Snapshot?.Plan=="Ultra","active /usage refresh preserves statusLine account and plan");
+    Check(agMon.Antigravity.Snapshot?.Groups.Select(g=>g.Key).SequenceEqual(["gemini","3p"])==true,"active /usage parses gemini and 3p groups");
+    Check(Math.Abs((agMon.Antigravity.Snapshot?.Groups[0].FiveHour?.Remaining ?? 0)-92.32)<0.1 && Math.Abs((agMon.Antigravity.Snapshot?.Groups[0].Week?.Remaining ?? 0)-77.87)<0.1,"active /usage maps exact remaining fractions");
+    agMon.Antigravity.Refresh();
+    Check(agMon.Antigravity.SourceLabel=="agy /usage","older statusLine file never overwrites newer /usage snapshot");
+    fakeAg.LoginRequired=true;await agMon.Antigravity.RefreshAsync();
+    Check(!agMon.Antigravity.Connected && agMon.Antigravity.Status.Contains("缓存") && agMon.Antigravity.Snapshot!=null,"login required preserves cached antigravity snapshot");
+    fakeAg.LoginRequired=false;fakeAg.Offline=true;await agMon.Antigravity.RefreshAsync();
+    Check(!agMon.Antigravity.Connected && agMon.Antigravity.Status.Contains("缓存") && !agMon.Antigravity.Busy,"offline /usage preserves cached antigravity snapshot");
+    fakeAg.Offline=false;
+    File.WriteAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir),"""{"accountHash":"AG2","plan_tier":"Free","capturedAt":"2099-01-01T00:00:00Z","quota":{"gemini-weekly":{"remaining_fraction":0.1,"reset_time":"2020-01-02T00:00:00Z"}}}""");
     agMon.Antigravity.Refresh();
     Check(agMon.Antigravity.Snapshot?.Account=="AG2" && agMon.Antigravity.Status.Contains("已过刷新时间") && agMon.Antigravity.Snapshot.Groups[0].Week?.Remaining is >=9.9 and <=10.1,"expired antigravity window never fabricates 100 percent");
 }
@@ -238,5 +250,44 @@ sealed class FakeSession : ICodexSession
         return Task.FromResult(JsonDocument.Parse(json).RootElement.Clone());
     }
     public ValueTask DisposeAsync(){Disposals++;return ValueTask.CompletedTask;}
+}
+
+sealed class FakeAntigravitySession : IAntigravitySession
+{
+    public bool Offline,LoginRequired;
+    public Task<JsonElement> ReadUsageAsync(CancellationToken ct=default)
+    {
+        if(LoginRequired)throw new AntigravityLoginRequiredException();
+        if(Offline)throw new TimeoutException();
+        var json="""
+        {
+          "conversation_id":"",
+          "status":"SUCCESS",
+          "usage":{"total_tokens":0},
+          "command":{
+            "name":"usage",
+            "data":{
+              "groups":[
+                {
+                  "name":"Gemini Models",
+                  "buckets":[
+                    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.778749,"reset_time":"2099-12-06T03:35:46Z"},
+                    {"id":"gemini-5h","window":"5h","remaining_fraction":0.923191,"reset_time":"2099-11-30T22:24:30Z"}
+                  ]
+                },
+                {
+                  "name":"Claude and GPT models",
+                  "buckets":[
+                    {"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"2099-12-07T17:34:07Z"},
+                    {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"2099-11-30T22:34:07Z"}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """;
+        return Task.FromResult(JsonDocument.Parse(json).RootElement.Clone());
+    }
 }
 

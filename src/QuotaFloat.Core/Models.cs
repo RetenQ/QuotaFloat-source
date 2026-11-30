@@ -78,16 +78,27 @@ public record AntigravitySnapshot(string Account, string Plan, DateTimeOffset Ca
         "-session", "_session", "-hourly", "_hourly", "-quota", "_quota", "-limit", "_limit"
     ];
 
-    public static AntigravitySnapshot? Parse(JsonElement payload, DateTimeOffset? capturedAtOverride = null)
+    public static AntigravitySnapshot? Parse(
+        JsonElement payload,
+        DateTimeOffset? capturedAtOverride = null,
+        string? accountOverride = null,
+        string? planOverride = null)
     {
         if (payload.ValueKind != JsonValueKind.Object) return null;
+
+        var commandGroups = payload.Get("command").Get("data").Get("groups");
+        if (commandGroups.ValueKind == JsonValueKind.Array)
+        {
+            return ParseUsageCommand(payload, commandGroups, capturedAtOverride, accountOverride, planOverride);
+        }
+
         var quotaObj = payload.Get("quota");
         if (quotaObj.ValueKind != JsonValueKind.Object) return null;
 
         var capturedAt = capturedAtOverride ?? ParseCapturedAt(payload) ?? DateTimeOffset.UtcNow;
-        var account = ResolveAccountKey(payload);
+        var account = string.IsNullOrWhiteSpace(accountOverride) ? ResolveAccountKey(payload) : accountOverride;
         var plan = payload.Get("plan_tier").Str();
-        if (string.IsNullOrWhiteSpace(plan)) plan = "Antigravity";
+        if (string.IsNullOrWhiteSpace(plan)) plan = string.IsNullOrWhiteSpace(planOverride) ? "Antigravity" : planOverride;
 
         var groups = new Dictionary<string, AntigravityQuotaGroup>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in quotaObj.EnumerateObject())
@@ -105,25 +116,105 @@ public record AntigravitySnapshot(string Account, string Plan, DateTimeOffset Ca
             var window = new QuotaWindow(used, isFiveHour ? 300 : 10080, reset.Value);
             var (groupKey, groupLabel) = ClassifyGroup(entry.Name);
 
-            if (groups.TryGetValue(groupKey, out var existing))
+            MergeGroup(groups, groupKey, groupLabel, window, isFiveHour, disabled);
+        }
+
+        if (groups.Count == 0) return null;
+        return new AntigravitySnapshot(account, plan.Trim(), capturedAt, OrderGroups(groups));
+    }
+
+    private static AntigravitySnapshot? ParseUsageCommand(
+        JsonElement payload,
+        JsonElement groupsArray,
+        DateTimeOffset? capturedAtOverride,
+        string? accountOverride,
+        string? planOverride)
+    {
+        var capturedAt = capturedAtOverride ?? ParseCapturedAt(payload) ?? DateTimeOffset.UtcNow;
+        var account = string.IsNullOrWhiteSpace(accountOverride) ? ResolveAccountKey(payload) : accountOverride;
+        var plan = payload.Get("plan_tier").Str();
+        if (string.IsNullOrWhiteSpace(plan)) plan = string.IsNullOrWhiteSpace(planOverride) ? "Antigravity" : planOverride;
+
+        var groups = new Dictionary<string, AntigravityQuotaGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var groupElem in groupsArray.EnumerateArray())
+        {
+            if (groupElem.ValueKind != JsonValueKind.Object) continue;
+            var rawName = groupElem.Get("name").Str() ?? string.Empty;
+            var buckets = groupElem.Get("buckets");
+            if (buckets.ValueKind != JsonValueKind.Array) continue;
+
+            foreach (var bucket in buckets.EnumerateArray())
             {
-                var five = isFiveHour ? PickStricter(existing.FiveHour, window) : existing.FiveHour;
-                var week = !isFiveHour ? PickStricter(existing.Week, window) : existing.Week;
-                groups[groupKey] = existing with { FiveHour = five, Week = week, Disabled = existing.Disabled && disabled };
-            }
-            else
-            {
-                groups[groupKey] = new AntigravityQuotaGroup(groupKey, groupLabel, isFiveHour ? window : null, isFiveHour ? null : window, disabled);
+                if (bucket.ValueKind != JsonValueKind.Object) continue;
+                var frac = bucket.Get("remaining_fraction").Double();
+                if (frac is not double fraction || !double.IsFinite(fraction)) continue;
+
+                var reset = ParseResetTime(bucket, capturedAt);
+                if (reset is not > 0) continue;
+
+                var bucketId = bucket.Get("id").Str() ?? string.Empty;
+                var windowTag = bucket.Get("window").Str() ?? string.Empty;
+                var isFiveHour = ClassifyWindowFromUsage(windowTag, bucketId, reset.Value, capturedAt);
+                var used = Math.Clamp((1.0 - Math.Clamp(fraction, 0.0, 1.0)) * 100.0, 0.0, 100.0);
+                var window = new QuotaWindow(used, isFiveHour ? 300 : 10080, reset.Value);
+                var disabled = bucket.Get("disabled").Bool() == true;
+
+                var (groupKey, groupLabel) = !string.IsNullOrWhiteSpace(bucketId)
+                    ? ClassifyGroup(bucketId)
+                    : ClassifyGroup(rawName);
+                if (!string.IsNullOrWhiteSpace(rawName) && groupKey is not ("gemini" or "3p"))
+                {
+                    groupLabel = FormatUsageGroupLabel(rawName);
+                }
+
+                MergeGroup(groups, groupKey, groupLabel, window, isFiveHour, disabled);
             }
         }
 
         if (groups.Count == 0) return null;
-        var ordered = groups.Values
+        return new AntigravitySnapshot(account, plan.Trim(), capturedAt, OrderGroups(groups));
+    }
+
+    private static void MergeGroup(
+        Dictionary<string, AntigravityQuotaGroup> groups,
+        string groupKey,
+        string groupLabel,
+        QuotaWindow window,
+        bool isFiveHour,
+        bool disabled)
+    {
+        if (groups.TryGetValue(groupKey, out var existing))
+        {
+            var five = isFiveHour ? PickStricter(existing.FiveHour, window) : existing.FiveHour;
+            var week = !isFiveHour ? PickStricter(existing.Week, window) : existing.Week;
+            groups[groupKey] = existing with { FiveHour = five, Week = week, Disabled = existing.Disabled && disabled };
+        }
+        else
+        {
+            groups[groupKey] = new AntigravityQuotaGroup(groupKey, groupLabel, isFiveHour ? window : null, isFiveHour ? null : window, disabled);
+        }
+    }
+
+    private static List<AntigravityQuotaGroup> OrderGroups(Dictionary<string, AntigravityQuotaGroup> groups) =>
+        groups.Values
             .OrderBy(g => GroupPriority(g.Key))
             .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new AntigravitySnapshot(account, plan.Trim(), capturedAt, ordered);
+
+    private static bool ClassifyWindowFromUsage(string windowTag, string bucketId, long resetUnix, DateTimeOffset capturedAt)
+    {
+        var tag = windowTag.Trim().ToLowerInvariant();
+        if (tag is "weekly" or "week" or "7d") return false;
+        if (tag is "5h" or "five" or "session" or "hourly") return true;
+        return IsFiveHourBucket(bucketId, resetUnix, capturedAt);
     }
+
+    private static string FormatUsageGroupLabel(string name) => name.Trim() switch
+    {
+        "Gemini Models" => "Gemini",
+        "Claude and GPT models" => "Claude / GPT (3P)",
+        var other => other
+    };
 
     public static string ResolveAccountKey(JsonElement payload)
     {
@@ -184,9 +275,10 @@ public record AntigravitySnapshot(string Account, string Plan, DateTimeOffset Ca
 
         return stem switch
         {
-            "gemini" or "google" => ("gemini", "Gemini"),
+            "gemini" or "google" or "gemini models" => ("gemini", "Gemini"),
             "gemini-pro" or "gemini_pro" => ("gemini-pro", "Gemini Pro"),
             "gemini-flash" or "gemini_flash" => ("gemini-flash", "Gemini Flash"),
+            "3p" or "claude and gpt models" => ("3p", "Claude / GPT (3P)"),
             "claude" or "anthropic" => ("claude", "Claude"),
             "gpt" or "openai" or "gpt-oss" or "gpt_oss" => ("gpt", "GPT"),
             "partner" or "third-party" or "third_party" => ("partner", "第三方模型"),
@@ -213,9 +305,10 @@ public record AntigravitySnapshot(string Account, string Plan, DateTimeOffset Ca
         "gemini" => 0,
         "gemini-pro" => 1,
         "gemini-flash" => 2,
-        "claude" => 3,
-        "gpt" => 4,
-        "partner" => 5,
+        "3p" => 3,
+        "claude" => 4,
+        "gpt" => 5,
+        "partner" => 6,
         _ => 10
     };
 }
