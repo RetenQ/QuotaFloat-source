@@ -210,6 +210,22 @@ await using(var agMon=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()
     var callsBeforeTray=fakeAg.Calls;
     await agMon.Antigravity.TickAsync(visible:false,suspended:false);
     Check(fakeAg.Calls==callsBeforeTray,"tray mode never spawns background agy polling");
+
+    var defaultSettings=new QuotaFloat.Settings();
+    Check(defaultSettings.AutoRefresh,"auto refresh defaults to enabled");
+    agMon.SetAutoRefresh(false);
+    Check(!agMon.Settings.AutoRefresh && agMon.Status.Contains("暂停") && agMon.Antigravity.Status.Contains("暂停"),"disabling auto refresh updates status for both providers");
+    var agCallsPaused=fakeAg.Calls;
+    var codexDisposalsPaused=fake.Disposals;
+    await agMon.RefreshAsync(manual:false);
+    await agMon.Antigravity.RefreshAsync(manual:false);
+    await agMon.TickAsync();
+    Check(fakeAg.Calls==agCallsPaused && fake.Disposals==codexDisposalsPaused,"disabled auto refresh skips background codex and antigravity updates");
+    await agMon.Antigravity.RefreshAsync(manual:true);
+    Check(fakeAg.Calls==agCallsPaused+1,"manual refresh still works while auto refresh is paused");
+    agMon.SetAutoRefresh(true);
+    Check(agMon.Settings.AutoRefresh,"re-enabling auto refresh persists flag");
+
     File.WriteAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir),"""{"accountHash":"AG2","plan_tier":"Free","capturedAt":"2099-01-01T00:00:00Z","quota":{"gemini-weekly":{"remaining_fraction":0.1,"reset_time":"2020-01-02T00:00:00Z"}}}""");
     agMon.Antigravity.Refresh();
     Check(agMon.Antigravity.Snapshot?.Account=="AG2" && agMon.Antigravity.Status.Contains("已过刷新时间") && agMon.Antigravity.Snapshot.Groups[0].Week?.Remaining is >=9.9 and <=10.1,"expired antigravity window never fabricates 100 percent");

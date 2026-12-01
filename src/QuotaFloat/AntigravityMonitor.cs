@@ -87,7 +87,7 @@ public sealed class AntigravityMonitor : IDisposable
                 Diagnostics.Record(e, "antigravity.watcher");
             }
         }
-        if (pollNow && settings.AntigravityAutoPoll && !AutoPollPaused)
+        if (pollNow && settings.AutoRefresh && settings.AntigravityAutoPoll && !AutoPollPaused)
         {
             _ = RefreshAsync(manual: false);
         }
@@ -97,7 +97,7 @@ public sealed class AntigravityMonitor : IDisposable
     {
         if (disposed) return Task.CompletedTask;
         if (manual) AutoPollPaused = false;
-        else if (!settings.AntigravityAutoPoll || AutoPollPaused) return Task.CompletedTask;
+        else if (!settings.AutoRefresh || !settings.AntigravityAutoPoll || AutoPollPaused) return Task.CompletedTask;
         if (Busy) return refreshTask ?? Task.CompletedTask;
         refreshTask = RefreshCoreAsync();
         return refreshTask;
@@ -115,8 +115,8 @@ public sealed class AntigravityMonitor : IDisposable
         UpdateStatus(DateTimeOffset.UtcNow);
         notifyChanged();
 
-        // Only poll agy CLI automatically when the UI is visible, enabled, and not circuit-broken.
-        if (suspended || !started || disposed || !visible || !settings.AntigravityAutoPoll || AutoPollPaused) return;
+        // Only poll agy CLI automatically when auto-refresh is enabled, UI is visible, and not circuit-broken.
+        if (suspended || !started || disposed || !visible || !settings.AutoRefresh || !settings.AntigravityAutoPoll || AutoPollPaused) return;
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var expired = Snapshot?.Groups.Any(g =>
@@ -301,6 +301,13 @@ public sealed class AntigravityMonitor : IDisposable
     private void UpdateStatus(DateTimeOffset now)
     {
         if (Busy) return;
+        if (!settings.AutoRefresh)
+        {
+            Status = Snapshot == null
+                ? "自动更新已暂停 · 点 ↻ 可手动查询"
+                : "缓存 " + Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm") + " · 已暂停自动更新";
+            return;
+        }
         if (AutoPollPaused)
         {
             Status = Snapshot == null

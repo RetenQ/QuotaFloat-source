@@ -14,8 +14,9 @@ public sealed class WidgetWindow : Window
     private TextBlock status = null!, fiveValue = null!, weekValue = null!, fiveTime = null!, weekTime = null!, resetValue = null!, resetExpiry = null!;
     private TextBlock fiveWarning = null!, weekWarning = null!, resetWarning = null!;
     private Border fiveFill = null!, weekFill = null!;
-    private TextBlock? codexTabText, agTabText;
-    private Button? codexTabBtn, agTabBtn;
+    private TextBlock? codexTabText, agTabText, autoToggleText;
+    private Button? codexTabBtn, agTabBtn, autoToggleBtn;
+    private MenuItem? autoMenuItem;
     private readonly Dictionary<string, AntigravityRowRefs> agRows = new(StringComparer.OrdinalIgnoreCase);
     private TextBlock? agPlanValue;
     private string renderedProvider = "";
@@ -61,6 +62,9 @@ public sealed class WidgetWindow : Window
         agTabText = null;
         codexTabBtn = null;
         agTabBtn = null;
+        autoToggleText = null;
+        autoToggleBtn = null;
+        autoMenuItem = null;
         agPlanValue = null;
 
         renderedMini = service.Settings.Mini;
@@ -107,6 +111,9 @@ public sealed class WidgetWindow : Window
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
+        autoMenuItem = new MenuItem();
+        autoMenuItem.Click += (_, _) => ToggleAutoRefresh();
+        menu.Items.Insert(3, autoMenuItem);
         ContextMenu = menu;
 
         if (service.Settings.Mini)
@@ -176,22 +183,11 @@ public sealed class WidgetWindow : Window
                 resets.Children.Add(resetExpiry);
                 stack.Children.Add(resets);
 
-                var footer = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
-                var details = Ui.Btn("详细信息  ↗", () => app.ShowDetails());
-                details.FontSize = 10;
-                details.Padding = new Thickness(5, 2, 5, 2);
-                DockPanel.SetDock(details, Dock.Right);
-                footer.Children.Add(details);
-
-                var refresh = Ui.Btn("↻", () => { _ = service.RefreshAsync(); }, "手动刷新");
-                refresh.Padding = new Thickness(3, 0, 6, 0);
-                DockPanel.SetDock(refresh, Dock.Left);
-                footer.Children.Add(refresh);
-
-                status = Ui.Text("连接中…", 9, "Muted");
-                status.TextTrimming = TextTrimming.CharacterEllipsis;
-                footer.Children.Add(status);
-                stack.Children.Add(footer);
+                stack.Children.Add(BuildFooter(
+                    () => { _ = service.RefreshAsync(manual: true); },
+                    "手动刷新",
+                    () => app.ShowDetails(),
+                    "连接中…"));
             }
             else
             {
@@ -246,27 +242,51 @@ public sealed class WidgetWindow : Window
                     stack.Children.Add(planRow);
                 }
 
-                var footer = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
-                var details = Ui.Btn("详细信息  ↗", () => app.ShowDetails("Antigravity"));
-                details.FontSize = 10;
-                details.Padding = new Thickness(5, 2, 5, 2);
-                DockPanel.SetDock(details, Dock.Right);
-                footer.Children.Add(details);
-
-                var refresh = Ui.Btn("↻", () => { _ = service.Antigravity.RefreshAsync(manual: true); }, "立即查询 Antigravity 官方额度");
-                refresh.Padding = new Thickness(3, 0, 6, 0);
-                DockPanel.SetDock(refresh, Dock.Left);
-                footer.Children.Add(refresh);
-
-                status = Ui.Text("等待同步…", 9, "Muted");
-                status.TextTrimming = TextTrimming.CharacterEllipsis;
-                footer.Children.Add(status);
-                stack.Children.Add(footer);
+                stack.Children.Add(BuildFooter(
+                    () => { _ = service.Antigravity.RefreshAsync(manual: true); },
+                    "立即查询 Antigravity 官方额度",
+                    () => app.ShowDetails("Antigravity"),
+                    "等待同步…"));
             }
         }
 
         Update();
     }
+
+    private DockPanel BuildFooter(Action onRefresh, string refreshTooltip, Action onDetails, string initialStatus)
+    {
+        var footer = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
+        var details = Ui.Btn("详细信息  ↗", onDetails);
+        details.FontSize = 10;
+        details.Padding = new Thickness(5, 2, 5, 2);
+        DockPanel.SetDock(details, Dock.Right);
+        footer.Children.Add(details);
+
+        var refresh = Ui.Btn("↻", onRefresh, refreshTooltip);
+        refresh.Padding = new Thickness(4, 0, 4, 0);
+        refresh.Margin = new Thickness(0, 0, 3, 0);
+        DockPanel.SetDock(refresh, Dock.Left);
+        footer.Children.Add(refresh);
+
+        autoToggleText = Ui.Text("自动", 9, "Accent", true);
+        autoToggleBtn = new Button
+        {
+            Content = autoToggleText,
+            Padding = new Thickness(5, 1, 5, 1),
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        autoToggleBtn.Click += (_, _) => ToggleAutoRefresh();
+        DockPanel.SetDock(autoToggleBtn, Dock.Left);
+        footer.Children.Add(autoToggleBtn);
+
+        status = Ui.Text(initialStatus, 9, "Muted");
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
+        footer.Children.Add(status);
+        return footer;
+    }
+
+    private void ToggleAutoRefresh() => service.SetAutoRefresh(!service.Settings.AutoRefresh);
 
     private Button MakeProviderTab(string label, bool active, Action onClick, out TextBlock textBlock)
     {
@@ -357,8 +377,29 @@ public sealed class WidgetWindow : Window
         }
 
         UpdateTabBadges();
+        UpdateAutoRefreshControls();
         if (IsAntigravity) UpdateAntigravity(service.Antigravity.Snapshot);
         else UpdateSnapshot(service.Snapshot);
+    }
+
+    private void UpdateAutoRefreshControls()
+    {
+        var enabled = service.Settings.AutoRefresh;
+        if (autoToggleText != null)
+        {
+            autoToggleText.Text = enabled ? "自动" : "暂停";
+            autoToggleText.SetResourceReference(TextBlock.ForegroundProperty, enabled ? "Accent" : "Warning");
+        }
+        if (autoToggleBtn != null)
+        {
+            autoToggleBtn.ToolTip = enabled
+                ? "自动更新已开启（点击暂停后台定时更新）"
+                : "自动更新已暂停（点击恢复，或点 ↻ 手动刷新）";
+        }
+        if (autoMenuItem != null)
+        {
+            autoMenuItem.Header = enabled ? "暂停自动更新" : "开启自动更新";
+        }
     }
 
     internal void PreviewSnapshot(QuotaSnapshot snapshot)
@@ -406,7 +447,7 @@ public sealed class WidgetWindow : Window
             resetValue.Text = "重置 " + Ui.ResetCount(q?.Resets);
             fiveValue.SetResourceReference(TextBlock.ForegroundProperty, fiveLow ? "Warning" : "Ink");
             weekValue.SetResourceReference(TextBlock.ForegroundProperty, weekLow ? "Warning" : "Ink");
-            ToolTip = service.Status + "\n五小时：" + FullTime(q?.FiveHour) + "\n一周：" + FullTime(q?.Week) + "\n可用重置次数：" + Ui.ResetCount(q?.Resets) + "\n" + Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm");
+            ToolTip = (service.Settings.AutoRefresh ? "" : "自动更新已暂停\n") + service.Status + "\n五小时：" + FullTime(q?.FiveHour) + "\n一周：" + FullTime(q?.Week) + "\n可用重置次数：" + Ui.ResetCount(q?.Resets) + "\n" + Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm");
             return;
         }
 

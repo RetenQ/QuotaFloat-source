@@ -72,7 +72,10 @@ public partial class App : Application
         using var iconStream=GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
         tray=new System.Windows.Forms.NotifyIcon{Icon=new System.Drawing.Icon(iconStream),Text="额度浮窗 · Codex / Antigravity",Visible=true};
         tray.DoubleClick+=(_,_)=>Widget.Restore();var menu=new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails(service.Settings.ActiveProvider=="antigravity"?"Antigravity":null));menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAllAsync(manual:true);});menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
+        menu.Items.Add("显示悬浮窗",null,(_,_)=>Widget.Restore());menu.Items.Add("详细信息",null,(_,_)=>ShowDetails(service.Settings.ActiveProvider=="antigravity"?"Antigravity":null));menu.Items.Add("立即刷新",null,(_,_)=>{_ = service.RefreshAllAsync(manual:true);});
+        var autoItem=new System.Windows.Forms.ToolStripMenuItem("暂停自动更新",null,(_,_)=>service.SetAutoRefresh(!service.Settings.AutoRefresh));
+        menu.Opening+=(_,_)=>{autoItem.Text=service.Settings.AutoRefresh?"暂停自动更新":"开启自动更新";};
+        menu.Items.Add(autoItem);menu.Items.Add("设置",null,(_,_)=>ShowSettings());menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());menu.Items.Add("退出",null,(_,_)=>ExitAsync());tray.ContextMenuStrip=menu;
     }
     public void ShowDetails(string? initialTab=null)
     {if(Exiting)return;if(details==null){details=new DetailsWindow(service,this,initialTab);details.Closed+=(_,_)=>{details=null;service.Visible=Widget.IsVisible;};details.Show();}else{if(initialTab!=null)details.SelectTab(initialTab);details.WindowState=WindowState.Normal;details.Activate();}service.Visible=true;_ = service.RefreshAllAsync(true);}

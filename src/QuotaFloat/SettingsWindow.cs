@@ -14,7 +14,7 @@ public sealed class SettingsWindow : Window
         this.service = service;
         Title = "额度浮窗 · 设置";
         Width = 440;
-        Height = 560;
+        Height = 590;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty, "Surface");
@@ -22,6 +22,7 @@ public sealed class SettingsWindow : Window
         var body = new StackPanel { Margin = new Thickness(26) };
         body.Children.Add(Ui.Text("按你的习惯使用", 21, "Ink", true));
 
+        Check("自动更新额度", service.Settings.AutoRefresh, v => service.SetAutoRefresh(v));
         Check("悬浮窗始终置顶", service.Settings.Topmost, v => { service.Settings.Topmost = v; app.Widget.Topmost = v; service.Settings.Save(); });
         Check("默认使用迷你条", service.Settings.Mini, v => { service.Settings.Mini = v; app.Widget.Build(); service.Settings.Save(); });
         Check("登录 Windows 或重新打开 Codex 时启动", Settings.AutoStart, v => Settings.AutoStart = v);

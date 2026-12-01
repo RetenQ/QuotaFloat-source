@@ -36,6 +36,7 @@ public sealed class MonitorService : IAsyncDisposable
         Settings=settings;Store=new UsageStore(Path.Combine(Settings.DataDirectory,"usage.db"));
         Antigravity=new AntigravityMonitor(Settings,Store,NotifyChanged,antigravityFactory);
         if(settings.LastAccount!=null){Snapshot=Store.LastSnapshot(settings.LastAccount);if(Snapshot!=null)Status="上次账号缓存 · 正在确认登录";}
+        if(!Settings.AutoRefresh)Status=Snapshot==null?"自动更新已暂停 · 点 ↻ 可手动查询":"缓存 "+Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm")+" · 已暂停自动更新";
         timer.Tick+=async(_,_)=>await TickAsync();
     }
     public bool CodexHasWarning(DateTimeOffset now)=>
@@ -47,7 +48,7 @@ public sealed class MonitorService : IAsyncDisposable
         try
         {
             await Antigravity.TickAsync(Visible,Suspended);
-            if(Suspended)return;
+            if(Suspended || !Settings.AutoRefresh)return;
             var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
             {expiredAttempted=expired;await RefreshAsync();}
@@ -59,10 +60,30 @@ public sealed class MonitorService : IAsyncDisposable
             NotifyChanged();
         }
     }
-    public void Start(){Antigravity.Start(Visible);timer.Start();_ = RefreshAsync();}
-    public Task RefreshAllAsync(bool history=false,bool manual=false)=>Task.WhenAll(RefreshAsync(history),Antigravity.RefreshAsync(manual));
-    public Task RefreshAsync(bool history=false)
-    { if(Busy)return refreshTask ?? Task.CompletedTask;refreshTask=RefreshCoreAsync(history);return refreshTask; }
+    public void Start(){Antigravity.Start(Visible);timer.Start();if(Settings.AutoRefresh)_ = RefreshAsync();}
+    public Task RefreshAllAsync(bool history=false,bool manual=false)=>Task.WhenAll(RefreshAsync(history,manual),Antigravity.RefreshAsync(manual));
+    public Task RefreshAsync(bool history=false,bool manual=false)
+    {
+        if(!manual && !Settings.AutoRefresh)return Task.CompletedTask;
+        if(Busy)return refreshTask ?? Task.CompletedTask;
+        refreshTask=RefreshCoreAsync(history);return refreshTask;
+    }
+    public void SetAutoRefresh(bool enabled)
+    {
+        Settings.AutoRefresh=enabled;
+        Settings.Save();
+        if(!enabled)
+        {
+            if(!Busy)Status=Snapshot==null?"自动更新已暂停 · 点 ↻ 可手动查询":"缓存 "+Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm")+" · 已暂停自动更新";
+            Antigravity.Tick();
+            NotifyChanged();
+            return;
+        }
+        if(!Busy)Status=Snapshot==null?"正在连接 Codex…":"正在恢复更新…";
+        Antigravity.Tick();
+        NotifyChanged();
+        _ = RefreshAllAsync(manual:true);
+    }
     private async Task RefreshCoreAsync(bool forceHistory)
     {
         Busy=true;lastAttempt=DateTimeOffset.UtcNow;Status="正在更新…";
