@@ -59,8 +59,8 @@ public sealed class MonitorService : IAsyncDisposable
             NotifyChanged();
         }
     }
-    public void Start(){Antigravity.Start();timer.Start();_ = RefreshAsync();}
-    public Task RefreshAllAsync(bool history=false)=>Task.WhenAll(RefreshAsync(history),Antigravity.RefreshAsync());
+    public void Start(){Antigravity.Start(Visible);timer.Start();_ = RefreshAsync();}
+    public Task RefreshAllAsync(bool history=false,bool manual=false)=>Task.WhenAll(RefreshAsync(history),Antigravity.RefreshAsync(manual));
     public Task RefreshAsync(bool history=false)
     { if(Busy)return refreshTask ?? Task.CompletedTask;refreshTask=RefreshCoreAsync(history);return refreshTask; }
     private async Task RefreshCoreAsync(bool forceHistory)

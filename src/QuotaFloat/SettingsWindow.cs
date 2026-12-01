@@ -14,7 +14,7 @@ public sealed class SettingsWindow : Window
         this.service = service;
         Title = "额度浮窗 · 设置";
         Width = 440;
-        Height = 520;
+        Height = 560;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty, "Surface");
@@ -25,8 +25,9 @@ public sealed class SettingsWindow : Window
         Check("悬浮窗始终置顶", service.Settings.Topmost, v => { service.Settings.Topmost = v; app.Widget.Topmost = v; service.Settings.Save(); });
         Check("默认使用迷你条", service.Settings.Mini, v => { service.Settings.Mini = v; app.Widget.Build(); service.Settings.Save(); });
         Check("登录 Windows 或重新打开 Codex 时启动", Settings.AutoStart, v => Settings.AutoStart = v);
+        Check("窗口可见时定时查询 Antigravity（每 5 分钟）", service.Settings.AntigravityAutoPoll, v => { service.Settings.AntigravityAutoPoll = v; service.Settings.Save(); service.Antigravity.Tick(); });
 
-        var note = Ui.Text("外观跟随系统深浅色。\n\nCodex 与 Antigravity 可见时每 2 分钟自动刷新，托盘中每 10 分钟刷新；在终端运行 agy CLI 时还可由 statusLine 秒级推送。", 12, "Muted");
+        var note = Ui.Text("外观跟随系统深浅色。\n\nCodex 可见时每 2 分钟刷新，托盘中每 10 分钟刷新；Antigravity 仅在窗口可见时定时查询，遇验证超时会自动暂停以避免拉起浏览器，并在终端使用 agy 时由 statusLine 秒级推送。", 12, "Muted");
         note.TextWrapping = TextWrapping.Wrap;
         note.Margin = new Thickness(0, 18, 0, 14);
         body.Children.Add(note);

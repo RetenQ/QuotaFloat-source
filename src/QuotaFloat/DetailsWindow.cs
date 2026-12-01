@@ -53,7 +53,7 @@ public sealed class DetailsWindow : Window
             period.Children.Add(b);
             dayButtons[n] = b;
         }
-        var refresh = Ui.Btn("↻ 刷新", () => { _ = service.RefreshAllAsync(true); });
+        var refresh = Ui.Btn("↻ 刷新", () => { _ = service.RefreshAllAsync(true, manual: true); });
         refresh.Margin = new Thickness(8, 0, 0, 0);
         period.Children.Add(refresh);
         DockPanel.SetDock(period, Dock.Right);
@@ -246,7 +246,7 @@ public sealed class DetailsWindow : Window
             empty.Children.Add(guide);
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 0) };
-            var refreshBtn = Ui.Btn("↻ 立即查询", () => { _ = service.Antigravity.RefreshAsync(); });
+            var refreshBtn = Ui.Btn("↻ 立即查询", () => { _ = service.Antigravity.RefreshAsync(manual: true); });
             refreshBtn.Margin = new Thickness(0, 0, 10, 0);
             btnRow.Children.Add(refreshBtn);
             var settingsBtn = Ui.Btn("打开设置", () => app.ShowSettings());

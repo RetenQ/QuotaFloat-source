@@ -43,46 +43,78 @@ public sealed class AntigravityClient : IAntigravitySession
     public async Task<JsonElement> ReadUsageAsync(CancellationToken ct = default)
     {
         var path = FindExecutable() ?? throw new AntigravityNotInstalledException();
+        var probeDir = Path.Combine(Path.GetTempPath(), "QuotaFloat-agy-probe");
+        Directory.CreateDirectory(probeDir);
+        var logPath = Path.Combine(probeDir, $"agy-{Guid.NewGuid():N}.log");
+
         var info = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            WorkingDirectory = probeDir,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        info.Environment["CI"] = "true";
+        info.Environment["NO_BROWSER"] = "1";
+        info.Environment["BROWSER"] = "none";
+        info.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+
+        info.ArgumentList.Add("--log-file");
+        info.ArgumentList.Add(logPath);
         info.ArgumentList.Add("-p");
         info.ArgumentList.Add("/usage");
         info.ArgumentList.Add("--output-format");
         info.ArgumentList.Add("json");
 
         using var process = Process.Start(info) ?? throw new IOException("agy CLI 数据查询未能启动。");
-        try
-        {
-            process.StandardInput.Close();
-        }
+        try { process.StandardInput.Close(); }
         catch (IOException) { }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
+        var stdoutBuffer = new StringBuilder();
+        var authPromptDetected = false;
+        using var authAbortCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        authAbortCts.CancelAfter(TimeSpan.FromSeconds(20));
+
+        process.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            lock (stdoutBuffer) stdoutBuffer.AppendLine(e.Data);
+            if (ContainsAuthPrompt(e.Data))
+            {
+                authPromptDetected = true;
+                try { authAbortCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        };
+        process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            if (ContainsAuthPrompt(e.Data))
+            {
+                authPromptDetected = true;
+                try { authAbortCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        };
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
 
         try
         {
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+            await process.WaitForExitAsync(authAbortCts.Token);
+            // Flush async OutputDataReceived callbacks before reading stdoutBuffer.
+            process.WaitForExit();
 
-            // Detect interactive auth prompt immediately so we don't wait 20s when unauthenticated.
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            await process.WaitForExitAsync(timeoutCts.Token);
-
-            if (ContainsAuthPrompt(stdout) || ContainsAuthPrompt(stderr))
+            if (authPromptDetected)
             {
                 throw new AntigravityLoginRequiredException();
             }
 
+            string stdout;
+            lock (stdoutBuffer) stdout = stdoutBuffer.ToString();
             if (string.IsNullOrWhiteSpace(stdout))
             {
                 throw new IOException("agy CLI 未返回额度数据。");
@@ -108,12 +140,18 @@ public sealed class AntigravityClient : IAntigravitySession
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             TryKill(process);
+            if (authPromptDetected) throw new AntigravityLoginRequiredException();
             throw new TimeoutException("agy CLI 查询超时。");
         }
         catch
         {
-            if (!process.HasExited) TryKill(process);
+            TryKill(process);
             throw;
+        }
+        finally
+        {
+            try { if (File.Exists(logPath)) File.Delete(logPath); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -121,6 +159,8 @@ public sealed class AntigravityClient : IAntigravitySession
     {
         if (string.IsNullOrEmpty(text)) return false;
         return text.Contains("Authentication required", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Visit the following URL", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Please visit the URL", StringComparison.OrdinalIgnoreCase)
             || text.Contains("not logged in", StringComparison.OrdinalIgnoreCase);
     }
 

@@ -31,6 +31,7 @@ public sealed class AntigravityMonitor : IDisposable
     public string Status { get; private set; } = "正在准备 Antigravity…";
     public bool Connected { get; private set; }
     public bool Busy { get; private set; }
+    public bool AutoPollPaused { get; private set; }
     public string SourceLabel { get; private set; } = "agy /usage";
     public bool BridgeEnabled => BridgeStatus.Enabled;
     public AntigravityBridgeStatus BridgeStatus { get; private set; }
@@ -63,7 +64,7 @@ public sealed class AntigravityMonitor : IDisposable
         ReloadFromStatusFile(notify: false);
     }
 
-    public void Start()
+    public void Start(bool pollNow = true)
     {
         lock (gate)
         {
@@ -86,12 +87,17 @@ public sealed class AntigravityMonitor : IDisposable
                 Diagnostics.Record(e, "antigravity.watcher");
             }
         }
-        _ = RefreshAsync();
+        if (pollNow && settings.AntigravityAutoPoll && !AutoPollPaused)
+        {
+            _ = RefreshAsync(manual: false);
+        }
     }
 
-    public Task RefreshAsync()
+    public Task RefreshAsync(bool manual = false)
     {
         if (disposed) return Task.CompletedTask;
+        if (manual) AutoPollPaused = false;
+        else if (!settings.AntigravityAutoPoll || AutoPollPaused) return Task.CompletedTask;
         if (Busy) return refreshTask ?? Task.CompletedTask;
         refreshTask = RefreshCoreAsync();
         return refreshTask;
@@ -108,17 +114,19 @@ public sealed class AntigravityMonitor : IDisposable
         BridgeStatus = AntigravityBridge.Inspect(Settings.StatusLinePath, Settings.DataDirectory, cliSettingsPath);
         UpdateStatus(DateTimeOffset.UtcNow);
         notifyChanged();
-        if (suspended || !started || disposed) return;
+
+        // Only poll agy CLI automatically when the UI is visible, enabled, and not circuit-broken.
+        if (suspended || !started || disposed || !visible || !settings.AntigravityAutoPoll || AutoPollPaused) return;
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var expired = Snapshot?.Groups.Any(g =>
             (g.FiveHour != null && g.FiveHour.Reset <= now) ||
             (g.Week != null && g.Week.Reset <= now)) == true;
 
-        if (DateTimeOffset.UtcNow - lastAttempt > TimeSpan.FromMinutes(visible ? 2 : 10) || (expired && !expiredAttempted))
+        if (DateTimeOffset.UtcNow - lastAttempt > TimeSpan.FromMinutes(5) || (expired && !expiredAttempted))
         {
             expiredAttempted = expired;
-            await RefreshAsync();
+            await RefreshAsync(manual: false);
         }
     }
 
@@ -160,6 +168,7 @@ public sealed class AntigravityMonitor : IDisposable
             lock (gate)
             {
                 if (disposed) return;
+                AutoPollPaused = false;
                 ApplySnapshot(parsed, "agy /usage");
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var hasExpired = parsed.Groups.Any(g =>
@@ -176,16 +185,29 @@ public sealed class AntigravityMonitor : IDisposable
         catch (AntigravityLoginRequiredException)
         {
             Connected = false;
-            Status = Snapshot == null ? "需在终端运行 agy 登录 Google 账号" : "agy 未登录 · 显示上次缓存";
+            AutoPollPaused = true;
+            Status = Snapshot == null
+                ? "需先在终端运行 agy 登录 · 已暂停自动查询"
+                : "agy 需登录 · 已暂停自动查询，点 ↻ 重试";
         }
         catch (AntigravityNotInstalledException)
         {
             Connected = false;
+            AutoPollPaused = true;
             ReloadFromStatusFile(notify: false);
             if (Snapshot == null)
             {
-                Status = BridgeEnabled ? "未找到 agy CLI · 请先安装" : "未安装 agy CLI · 请先安装";
+                Status = "未安装 agy CLI · 请先安装";
             }
+        }
+        catch (TimeoutException e)
+        {
+            Diagnostics.Record(e, "antigravity.refresh");
+            Connected = false;
+            AutoPollPaused = true;
+            Status = Snapshot == null
+                ? "agy 查询超时 · 已暂停自动查询，点 ↻ 重试"
+                : "查询超时已暂停自动刷新 · 点 ↻ 重试";
         }
         catch (SqliteException e)
         {
@@ -193,7 +215,7 @@ public sealed class AntigravityMonitor : IDisposable
             Connected = false;
             Status = "历史缓存暂不可用 · 稍后自动重试";
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException or JsonException or Win32Exception)
+        catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or JsonException or Win32Exception)
         {
             Diagnostics.Record(e, "antigravity.refresh");
             Connected = false;
@@ -233,10 +255,10 @@ public sealed class AntigravityMonitor : IDisposable
                         var isNewer = Snapshot == null || parsed.CapturedAt >= Snapshot.CapturedAt;
                         if (isNewer || hasBetterIdentity)
                         {
-                            // Upgrade cached anonymous account metadata if statusLine later provides real account/plan.
                             var target = isNewer
                                 ? parsed
                                 : Snapshot! with { Account = parsed.Account, Plan = parsed.Plan };
+                            AutoPollPaused = false;
                             ApplySnapshot(target, isNewer ? "agy statusLine" : SourceLabel);
                         }
                     }
@@ -279,11 +301,18 @@ public sealed class AntigravityMonitor : IDisposable
     private void UpdateStatus(DateTimeOffset now)
     {
         if (Busy) return;
+        if (AutoPollPaused)
+        {
+            Status = Snapshot == null
+                ? "agy 验证超时或需登录 · 已暂停自动查询"
+                : "缓存 " + Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm") + " · 已暂停自动查询，点 ↻ 重试";
+            return;
+        }
         if (Snapshot == null)
         {
             if (BridgeStatus.SettingsCorrupted) Status = "agy CLI 配置格式异常";
             else if (AntigravityClient.FindExecutable() == null) Status = "未安装 agy CLI · 请先安装";
-            else Status = "点击 ↻ 或等待自动查询 Antigravity";
+            else Status = settings.AntigravityAutoPoll ? "点击 ↻ 或等待自动查询 Antigravity" : "自动查询已关闭 · 点击 ↻ 或用 agy 同步";
             return;
         }
 

@@ -207,7 +207,7 @@ public sealed class WidgetWindow : Window
                     hint.TextWrapping = TextWrapping.Wrap;
                     hint.Margin = new Thickness(0, 5, 0, 8);
                     empty.Children.Add(hint);
-                    var actionBtn = Ui.Btn("立即查询", () => { _ = service.Antigravity.RefreshAsync(); });
+                    var actionBtn = Ui.Btn("立即查询", () => { _ = service.Antigravity.RefreshAsync(manual: true); });
                     actionBtn.FontSize = 10;
                     actionBtn.Padding = new Thickness(8, 3, 8, 3);
                     actionBtn.HorizontalAlignment = HorizontalAlignment.Left;
@@ -253,7 +253,7 @@ public sealed class WidgetWindow : Window
                 DockPanel.SetDock(details, Dock.Right);
                 footer.Children.Add(details);
 
-                var refresh = Ui.Btn("↻", () => { _ = service.Antigravity.RefreshAsync(); }, "立即查询 Antigravity 官方额度");
+                var refresh = Ui.Btn("↻", () => { _ = service.Antigravity.RefreshAsync(manual: true); }, "立即查询 Antigravity 官方额度");
                 refresh.Padding = new Thickness(3, 0, 6, 0);
                 DockPanel.SetDock(refresh, Dock.Left);
                 footer.Children.Add(refresh);
@@ -504,7 +504,7 @@ public sealed class WidgetWindow : Window
 
     public void ToggleMini() { service.Settings.Mini = !service.Settings.Mini; Build(); ClampPosition(); service.Settings.Save(); }
     public void ToTray() { service.Visible = app.DetailsVisible; Hide(); service.Settings.Save(); }
-    public void Restore() { if (app.Exiting) return; Show(); service.Visible = true; ClampPosition(); Activate(); if (!service.Busy) _ = service.RefreshAsync(); if (!service.Antigravity.Busy) _ = service.Antigravity.RefreshAsync(); }
+    public void Restore() { if (app.Exiting) return; Show(); service.Visible = true; ClampPosition(); Activate(); if (!service.Busy) _ = service.RefreshAsync(); if (!service.Antigravity.Busy) _ = service.Antigravity.RefreshAsync(manual: false); }
 
     private void RestorePosition()
     {

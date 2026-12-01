@@ -194,11 +194,22 @@ await using(var agMon=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()
     Check(Math.Abs((agMon.Antigravity.Snapshot?.Groups[0].FiveHour?.Remaining ?? 0)-92.32)<0.1 && Math.Abs((agMon.Antigravity.Snapshot?.Groups[0].Week?.Remaining ?? 0)-77.87)<0.1,"active /usage maps exact remaining fractions");
     agMon.Antigravity.Refresh();
     Check(agMon.Antigravity.SourceLabel=="agy /usage","older statusLine file never overwrites newer /usage snapshot");
-    fakeAg.LoginRequired=true;await agMon.Antigravity.RefreshAsync();
-    Check(!agMon.Antigravity.Connected && agMon.Antigravity.Status.Contains("缓存") && agMon.Antigravity.Snapshot!=null,"login required preserves cached antigravity snapshot");
-    fakeAg.LoginRequired=false;fakeAg.Offline=true;await agMon.Antigravity.RefreshAsync();
-    Check(!agMon.Antigravity.Connected && agMon.Antigravity.Status.Contains("缓存") && !agMon.Antigravity.Busy,"offline /usage preserves cached antigravity snapshot");
-    fakeAg.Offline=false;
+    fakeAg.LoginRequired=true;await agMon.Antigravity.RefreshAsync(manual:true);
+    Check(!agMon.Antigravity.Connected && agMon.Antigravity.AutoPollPaused && agMon.Antigravity.Status.Contains("暂停自动查询"),"login required pauses automatic antigravity polling");
+    var callsBeforePause=fakeAg.Calls;
+    await agMon.Antigravity.RefreshAsync(manual:false);
+    await agMon.Antigravity.TickAsync(visible:true,suspended:false);
+    Check(fakeAg.Calls==callsBeforePause,"paused antigravity monitor skips background polling");
+
+    fakeAg.LoginRequired=false;fakeAg.Offline=true;await agMon.Antigravity.RefreshAsync(manual:true);
+    Check(!agMon.Antigravity.Connected && agMon.Antigravity.AutoPollPaused && agMon.Antigravity.Status.Contains("暂停") && !agMon.Antigravity.Busy,"timeout pauses automatic antigravity polling and preserves cache");
+    fakeAg.Offline=false;await agMon.Antigravity.RefreshAsync(manual:true);
+    Check(agMon.Antigravity.Connected && !agMon.Antigravity.AutoPollPaused,"manual refresh recovers from paused state");
+
+    agMon.Antigravity.Start(pollNow:false);
+    var callsBeforeTray=fakeAg.Calls;
+    await agMon.Antigravity.TickAsync(visible:false,suspended:false);
+    Check(fakeAg.Calls==callsBeforeTray,"tray mode never spawns background agy polling");
     File.WriteAllText(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(agDataDir),"""{"accountHash":"AG2","plan_tier":"Free","capturedAt":"2099-01-01T00:00:00Z","quota":{"gemini-weekly":{"remaining_fraction":0.1,"reset_time":"2020-01-02T00:00:00Z"}}}""");
     agMon.Antigravity.Refresh();
     Check(agMon.Antigravity.Snapshot?.Account=="AG2" && agMon.Antigravity.Status.Contains("已过刷新时间") && agMon.Antigravity.Snapshot.Groups[0].Week?.Remaining is >=9.9 and <=10.1,"expired antigravity window never fabricates 100 percent");
@@ -255,8 +266,10 @@ sealed class FakeSession : ICodexSession
 sealed class FakeAntigravitySession : IAntigravitySession
 {
     public bool Offline,LoginRequired;
+    public int Calls;
     public Task<JsonElement> ReadUsageAsync(CancellationToken ct=default)
     {
+        Calls++;
         if(LoginRequired)throw new AntigravityLoginRequiredException();
         if(Offline)throw new TimeoutException();
         var json="""
