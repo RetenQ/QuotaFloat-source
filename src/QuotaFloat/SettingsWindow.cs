@@ -23,6 +23,11 @@ public sealed class SettingsWindow : Window
         body.Children.Add(Ui.Text("按你的习惯使用", 21, "Ink", true));
 
         Check("自动更新额度", service.Settings.AutoRefresh, v => service.SetAutoRefresh(v));
+        Check("显示本机今日用量（读取 Codex 本地用量记录）", service.Settings.ShowLocalUsage, v =>
+        {
+            service.SetLocalUsage(v);
+            app.Widget.Build();
+        });
         Check("悬浮窗始终置顶", service.Settings.Topmost, v => { service.Settings.Topmost = v; app.Widget.Topmost = v; service.Settings.Save(); });
         Check("默认使用迷你条", service.Settings.Mini, v => { service.Settings.Mini = v; app.Widget.Build(); service.Settings.Save(); });
         Check("登录 Windows 或重新打开 Codex 时启动", Settings.AutoStart, v => Settings.AutoStart = v);
@@ -59,7 +64,7 @@ public sealed class SettingsWindow : Window
 
         void Check(string label, bool initial, Action<bool> change)
         {
-            var c = new CheckBox { Content = label, IsChecked = initial, FontSize = 13, Margin = new Thickness(0, 16, 0, 0) };
+            var c = new CheckBox { Content = label, IsChecked = initial, FontSize = 13, Margin = new Thickness(0, 12, 0, 0) };
             c.SetResourceReference(ForegroundProperty, "Ink");
             c.Click += (_, _) =>
             {

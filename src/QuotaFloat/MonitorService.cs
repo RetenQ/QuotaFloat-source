@@ -11,6 +11,8 @@ public sealed class MonitorService : IAsyncDisposable
     public UsageStore Store {get;}
     public AntigravityMonitor Antigravity {get;}
     public QuotaSnapshot? Snapshot {get;private set;}
+    public LocalUsage? TodayUsage {get;private set;}
+    private LocalUsageReader localReader = new();
     public string? Account {get;private set;}
     public string Status {get;private set;}="正在连接 Codex…";
     public string HistoryStatus {get;private set;}="尚未同步官方历史";
@@ -84,6 +86,30 @@ public sealed class MonitorService : IAsyncDisposable
         NotifyChanged();
         _ = RefreshAllAsync(manual:true);
     }
+    public void SetLocalUsage(bool enabled)
+    {
+        Settings.ShowLocalUsage = enabled;
+        Settings.Save();
+        TodayUsage = null;
+        localReader = new();
+        if (enabled) _ = RefreshAsync(manual:true);
+    }
+    private async Task UpdateLocalUsageAsync(ICodexSession client, QuotaSnapshot snapshot)
+    {
+        if (!Settings.ShowLocalUsage) return;
+        var reader = localReader;
+        try
+        {
+            var home = client.CodexHome;
+            var usage = await Task.Run(() => reader.Read(home, snapshot, DateTimeOffset.Now, stop.Token), stop.Token);
+            if (reader == localReader) TodayUsage = usage;
+        }
+        catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException and not AccessViolationException)
+        {
+            TodayUsage = null;
+            Diagnostics.Record(e, "usage.local");
+        }
+    }
     private async Task RefreshCoreAsync(bool forceHistory)
     {
         Busy=true;lastAttempt=DateTimeOffset.UtcNow;Status="正在更新…";
@@ -94,11 +120,12 @@ public sealed class MonitorService : IAsyncDisposable
             SampleMemory(client);
             var account=await client.AccountAsync(stop.Token);
             if(Account!=account.Key)
-            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";NotifyChanged();}
+            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);TodayUsage=null;lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";NotifyChanged();}
             Verified=true;
             var result=await client.CallAsync("account/rateLimits/read",ct:stop.Token);
             SampleMemory(client);
             Snapshot=QuotaSnapshot.Parse(Account,account.Plan,result);Store.SaveSnapshot(Snapshot);
+            await UpdateLocalUsageAsync(client, Snapshot);
             Status="已更新 "+Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm");
             if(Snapshot.FiveHour?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds() && Snapshot.Week?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds())expiredAttempted=false;
             NotifyChanged();

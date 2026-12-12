@@ -9,6 +9,7 @@ public sealed class Settings
     public bool Mini {get;set;}
     public bool Topmost {get;set;}=true;
     public bool AutoRefresh {get;set;}=true;
+    public bool ShowLocalUsage {get;set;}=true;
     public bool AntigravityAutoPoll {get;set;}=true;
     public string ActiveProvider {get;set;}="codex";
     public string? LastAccount {get;set;}

@@ -76,7 +76,63 @@ using(var db=new SqliteConnection($"Data Source={path}"))
 Check(upgraded.LastSnapshot("account")?.FiveHour?.Remaining==65 && upgraded.ReadDashboard("account",30).OfficialDays.Single().Tokens==1235,"upgrade preserves official quota and daily history");
 var reopened=new UsageStore(path);Check(reopened.LastSnapshot("other")?.FiveHour?.Remaining==1,"official-only migration is idempotent");
 QuotaFloat.Settings.DataDirectory=Path.Combine(dir,"monitor");
-var fake=new FakeSession();var fakeAg=new FakeAntigravitySession();await using(var monitor=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>fake,()=>fakeAg))
+var localHome=Path.Combine(dir,"local");
+var localFolder=Directory.CreateDirectory(Path.Combine(localHome,"sessions","older")).FullName;
+var localFile=Path.Combine(localFolder,"rollout-test.jsonl");
+var noon=new DateTimeOffset(DateTime.Today.AddHours(12));
+var fiveEnd=noon.AddHours(1).ToUnixTimeSeconds();
+var weekEnd=noon.AddDays(2).ToUnixTimeSeconds();
+var currentQuota=new QuotaSnapshot("test","plus",noon,new(75,300,fiveEnd),new(24,10080,weekEnd));
+string Meter(string id,int minute,int five,int week,int drift=0)
+{
+    var timestamp=noon.AddMinutes(minute).ToUniversalTime();
+    var request=new {timestamp,type="token_usage_record",payload=new {response_id=id,usage=new {total_tokens=123,cached_input_tokens=50},thread_token_usage=new {total_tokens=20000}}};
+    var limits=new {limit_id="codex",primary=new {window_minutes=10080,used_percent=week,resets_at=weekEnd+drift},secondary=new {window_minutes=300,used_percent=five,resets_at=fiveEnd+drift}};
+    var sample=new {timestamp,type="event_msg",payload=new {type="token_count",info=new {last_token_usage=new {total_tokens=123}},rate_limits=limits}};
+    return JsonSerializer.Serialize(request)+"\n"+JsonSerializer.Serialize(sample)+"\n";
+}
+var localReader=new LocalUsageReader();
+File.WriteAllText(localFile,Meter("yesterday",-1450,2,1)+Meter("a",-21,10,3)+Meter("b",-20,13,4,1)+new string('x',160000)+"\n"+Meter("c",-10,50,10)+Meter("d",-9,53,12)+Meter("e",-8,51,11)+Meter("f",-7,53,12)+Meter("foreign",-6,85,40,500));
+File.WriteAllText(Path.Combine(localFolder,"rollout-copy.jsonl"),Meter("b",-20,13,4,1));
+var measured=localReader.Read(localHome,currentQuota,noon);
+Check(measured is {Tokens:861,FiveHour:6,Week:3},"today deduplicates local response IDs and excludes idle gaps, stale samples and different reset windows");
+File.AppendAllText(localFile,Meter("g",-1,60,16)+Meter("h",0,62,17)+"{\"type\":\"token_usage_record\"");
+Check(localReader.Read(localHome,currentQuota,noon) is {Tokens:1107,FiveHour:8,Week:4},"appended records counted once despite partial last line");
+Check(localReader.Read(localHome,currentQuota with {FiveHour=null,Week=new(24,10080,weekEnd+600)},noon) is {Tokens:1107,FiveHour:null,Week:null},"unmatched account has no quota estimate");
+Check(localReader.Read(localHome,currentQuota,noon.AddDays(1)) is {Tokens:null,FiveHour:null,Week:null},"new local day does not reuse old samples");
+var calibrationHome=Path.Combine(dir,"calibration");
+var calibrationFile=Path.Combine(Directory.CreateDirectory(Path.Combine(calibrationHome,"sessions")).FullName,"rollout-synthetic.jsonl");
+string Sample(int index,int used,string model="demo",int cached=80,int output=23)
+{
+    var timestamp=noon.AddSeconds(-600+index*10);
+    var usage=new {input_tokens=100,cached_input_tokens=cached,output_tokens=output,total_tokens=100+output};
+    var record=new {timestamp,type="token_usage_record",payload=new {response_id="sample-"+index,model,usage}};
+    var limits=new {limit_id="codex",primary=new {window_minutes=300,used_percent=used,resets_at=fiveEnd}};
+    var sample=new {timestamp,type="event_msg",payload=new {type="token_count",info=new {last_token_usage=usage},rate_limits=limits}};
+    return JsonSerializer.Serialize(record)+"\n"+JsonSerializer.Serialize(sample)+"\n";
+}
+LocalUsage Replay(string extra,int baseline=5)
+{
+    File.WriteAllText(calibrationFile,string.Concat(Enumerable.Range(0,baseline+1).Select(i=>Sample(i,i)))+extra);
+    return new LocalUsageReader().Read(calibrationHome,currentQuota,noon);
+}
+Check(Replay(Sample(6,13)) is {FiveHour:6,Calibrated:true,Adjusted:true,Tokens:861},"isolated jump is capped without changing raw tokens");
+Check(Replay(Sample(6,13,"different")) is {FiveHour:13,Calibrated:false},"models do not share calibration");
+Check(Replay(Sample(6,13,cached:0)) is {FiveHour:13,Calibrated:false},"cache bands do not share calibration");
+Check(Replay(Sample(6,13,output:350)) is {FiveHour:13,Adjusted:false},"large local output can explain a large increase");
+Check(Replay(Sample(5,12),4) is {FiveHour:12,Calibrated:false},"sparse samples retain uncalibrated increases");
+Check(Replay(Sample(6,5)+Sample(7,5)+Sample(8,10)) is {FiveHour:10,Adjusted:false},"work accumulates while account percentage is flat");
+Check(Replay(Sample(6,13)+Sample(7,14)+Sample(8,15)) is {FiveHour:8,Adjusted:true},"later increments do not restore the discarded spike");
+var unpaired=Sample(6,5,output:350).Split('\n')[0]+"\n";
+Check(Replay(unpaired+Sample(7,13)) is {FiveHour:13,Adjusted:false},"missing quota sample prevents undercounting a large local request");
+Check(Replay(Sample(6,5,"other")+Sample(7,13)) is {FiveHour:13,Adjusted:false},"mixed models within one increase bypass calibration");
+await using(var localMonitor=new QuotaFloat.MonitorService(new QuotaFloat.Settings(),()=>new FakeSession(),()=>new FakeAntigravitySession()))
+{
+    await localMonitor.RefreshAsync();
+    Check(localMonitor.Verified && localMonitor.Snapshot?.Week?.Remaining==90 && localMonitor.TodayUsage==null,
+        "unavailable local source does not interrupt account quota refresh");
+}
+var fake=new FakeSession();var fakeAg=new FakeAntigravitySession();await using(var monitor=new QuotaFloat.MonitorService(new QuotaFloat.Settings{ShowLocalUsage=false},()=>fake,()=>fakeAg))
 {
     await monitor.RefreshAsync(true);var captured=monitor.Snapshot;
     Check(monitor.Verified && captured?.FiveHour?.Remaining==75 && captured.Resets?.AvailableCount==2 && captured.Resets.NearestExpiryCount==1,"monitor successful refresh with reset credits");
@@ -87,7 +143,7 @@ var fake=new FakeSession();var fakeAg=new FakeAntigravitySession();await using(v
     fake.ApiKey=false;fake.Account="second";fake.Offline=true;await monitor.RefreshAsync();Check(monitor.Account=="second" && monitor.Snapshot==null,"switch account never shows previous account quota");
     fake.Offline=false;fake.Reset=1;await monitor.RefreshAsync();Check(monitor.Snapshot?.FiveHour?.Remaining==75 && monitor.Snapshot.FiveHour.Reset==1,"expired reset never fabricates 100 percent");
     Check(fake.Disposals==6,"query session disposed on success and failure");
-    Check(fake.HomeReads==0,"refresh never accesses local session log location");
+    Check(fake.HomeReads==0,"disabled local statistics never access the session directory");
     fake.FailProcessQuery=true;await monitor.RefreshAsync();
     Check(monitor.Verified && !monitor.Busy,"unavailable optional process metrics never break quota refresh");
     fake.FailProcessQuery=false;fake.Failure=new System.ComponentModel.Win32Exception(5,"secret-sentinel");

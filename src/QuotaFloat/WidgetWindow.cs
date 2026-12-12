@@ -15,6 +15,8 @@ public sealed class WidgetWindow : Window
     private TextBlock fiveWarning = null!, weekWarning = null!, resetWarning = null!;
     private Border fiveFill = null!, weekFill = null!;
     private TextBlock? codexTabText, agTabText, autoToggleText;
+    private TextBlock? localFive, localWeek;
+    private Border? localRow;
     private Button? codexTabBtn, agTabBtn, autoToggleBtn;
     private MenuItem? autoMenuItem;
     private readonly Dictionary<string, AntigravityRowRefs> agRows = new(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +60,8 @@ public sealed class WidgetWindow : Window
     public void Build()
     {
         agRows.Clear();
+        localRow = null;
+        localFive = localWeek = null;
         codexTabText = null;
         agTabText = null;
         codexTabBtn = null;
@@ -77,17 +81,11 @@ public sealed class WidgetWindow : Window
             Height = 48;
             Width = 340;
         }
-        else if (IsAntigravity)
+        else
         {
             Width = 280;
             Height = double.NaN;
             SizeToContent = SizeToContent.Height;
-        }
-        else
-        {
-            SizeToContent = SizeToContent.Manual;
-            Height = 187;
-            Width = 280;
         }
 
         ToolTip = null;
@@ -164,6 +162,22 @@ public sealed class WidgetWindow : Window
             {
                 stack.Children.Add(QuotaRow("五小时", out fiveValue, out fiveTime, out fiveFill, out fiveWarning, "Accent"));
                 stack.Children.Add(QuotaRow("一周", out weekValue, out weekTime, out weekFill, out weekWarning, "Blue"));
+
+                if (service.Settings.ShowLocalUsage)
+                {
+                    var row = new DockPanel();
+                    row.Children.Add(Ui.Text("本机今日已用", 11));
+                    var readings = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                    localFive = Ui.Text("", 12, "Accent", true);
+                    localWeek = Ui.Text("", 12, "Blue", true);
+                    readings.Children.Add(localFive);
+                    readings.Children.Add(localWeek);
+                    row.Children.Add(readings);
+                    localRow = new Border { Child = row, CornerRadius = new CornerRadius(6),
+                        Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 0, 5) };
+                    localRow.SetResourceReference(Border.BackgroundProperty, "Panel");
+                    stack.Children.Add(localRow);
+                }
 
                 var resets = new StackPanel { Margin = new Thickness(0, 1, 0, 3) };
                 var resetRow = new DockPanel();
@@ -379,7 +393,7 @@ public sealed class WidgetWindow : Window
         UpdateTabBadges();
         UpdateAutoRefreshControls();
         if (IsAntigravity) UpdateAntigravity(service.Antigravity.Snapshot);
-        else UpdateSnapshot(service.Snapshot);
+        else UpdateSnapshot(service.Snapshot, service.TodayUsage);
     }
 
     private void UpdateAutoRefreshControls()
@@ -409,7 +423,7 @@ public sealed class WidgetWindow : Window
             service.Settings.ActiveProvider = "codex";
             Build();
         }
-        UpdateSnapshot(snapshot);
+        UpdateSnapshot(snapshot, new LocalUsage(DateOnly.FromDateTime(DateTime.Today), 12345678, 53, 12, false));
     }
 
     private void UpdateTabBadges()
@@ -427,7 +441,7 @@ public sealed class WidgetWindow : Window
         }
     }
 
-    private void UpdateSnapshot(QuotaSnapshot? q)
+    private void UpdateSnapshot(QuotaSnapshot? q, LocalUsage? usage)
     {
         var now = DateTimeOffset.UtcNow;
         var fiveLow = QuotaAlerts.IsLow(q?.FiveHour, now);
@@ -440,6 +454,31 @@ public sealed class WidgetWindow : Window
         SetWarning(resetWarning, expiring, $"重置将在 {QuotaAlerts.ResetExpiryDays} 天内到期\n" + Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm") + (q?.Resets is { DetailsComplete: false } ? "\n服务只返回部分明细。" : "") + cache);
         resetValue.SetResourceReference(TextBlock.ForegroundProperty, expiring ? "Warning" : "Accent");
 
+        if (usage?.Day != DateOnly.FromDateTime(now.LocalDateTime)) usage = null;
+        var fiveEstimate = q?.FiveHour?.Reset > now.ToUnixTimeSeconds() && usage?.FiveHour is double five
+            ? $"五小时 ≈{five:0.#}%" : null;
+        var weekEstimate = q?.Week?.Reset > now.ToUnixTimeSeconds() && usage?.Week is double week
+            ? $"每周 ≈{week:0.#}%" : null;
+        var both = fiveEstimate != null && weekEstimate != null;
+        var percent = both ? $"{fiveEstimate}  {weekEstimate}" : fiveEstimate ?? weekEstimate ?? "额度待估";
+        var localTip = $"本机今日已用 · {percent}\n" +
+            (usage?.Tokens is long count ? $"本机全部账号共 {count:N0} Token（含缓存输入）" : "暂无本机请求记录") +
+            "\n从本地零点起，只估算当前周期内相隔不超过 2 分钟的\n本机请求之间，账号已用比例的增量。" +
+            (usage?.Adjusted == true ? "\n已按同模型和相近缓存命中率的历史用量调低异常增量。" :
+                usage?.Calibrated == true ? "\n已用同模型和相近缓存命中率的历史用量核对增量。" :
+                "\n同类样本不足，暂按账号额度变化估算。") +
+            "\n多台设备同时使用可能高估，首笔及长间隔可能漏计。" +
+            (usage?.Partial == true ? "\n部分文件无法读取。" : "") +
+            (service.Verified ? "" : cache);
+        if (localRow != null)
+        {
+            localFive!.Text = fiveEstimate ?? "";
+            localWeek!.Text = weekEstimate ?? (fiveEstimate == null ? percent : "");
+            localWeek.Margin = new Thickness(both ? 12 : 0, 0, 0, 0);
+            localWeek.SetResourceReference(TextBlock.ForegroundProperty, weekEstimate == null ? "Muted" : "Blue");
+            localRow.ToolTip = localTip;
+        }
+
         if (service.Settings.Mini)
         {
             fiveValue.Text = "5h  " + Percent(q?.FiveHour);
@@ -447,7 +486,8 @@ public sealed class WidgetWindow : Window
             resetValue.Text = "重置 " + Ui.ResetCount(q?.Resets);
             fiveValue.SetResourceReference(TextBlock.ForegroundProperty, fiveLow ? "Warning" : "Ink");
             weekValue.SetResourceReference(TextBlock.ForegroundProperty, weekLow ? "Warning" : "Ink");
-            ToolTip = (service.Settings.AutoRefresh ? "" : "自动更新已暂停\n") + service.Status + "\n五小时：" + FullTime(q?.FiveHour) + "\n一周：" + FullTime(q?.Week) + "\n可用重置次数：" + Ui.ResetCount(q?.Resets) + "\n" + Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm");
+            ToolTip = (service.Settings.AutoRefresh ? "" : "自动更新已暂停\n") + service.Status + "\n五小时：" + FullTime(q?.FiveHour) + "\n一周：" + FullTime(q?.Week) + "\n可用重置次数：" + Ui.ResetCount(q?.Resets) + "\n" + Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm")
+                + (service.Settings.ShowLocalUsage ? "\n\n" + localTip : "");
             return;
         }
 
