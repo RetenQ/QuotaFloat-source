@@ -498,7 +498,7 @@ public sealed class WidgetWindow : Window
         resetExpiry.ToolTip = Ui.NearestResetExpiry(q?.Resets, "yyyy-MM-dd HH:mm") + (q?.Resets is { DetailsComplete: false, NearestExpiryAt: not null } ? "\n服务只返回部分明细，实际最早到期时间和次数可能不同。" : "");
         resetExpiry.SetResourceReference(TextBlock.ForegroundProperty, expiring ? "Warning" : "Muted");
         status.Text = service.Status;
-        status.ToolTip = service.Status + "\n" + (q == null ? "" : $"数据时间：{q.CapturedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n") + "ChatGPT Work 与 Codex 共享额度";
+        status.ToolTip = service.Status + "\n" + (q == null ? "" : $"数据时间：{q.CapturedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n") + "ChatGPT Work 与 Codex 共享额度\n" + service.AutoResetStatus;
     }
 
     private void UpdateAntigravity(AntigravitySnapshot? ag)

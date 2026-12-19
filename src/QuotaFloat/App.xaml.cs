@@ -36,7 +36,11 @@ public partial class App : Application
             mutex=new Mutex(true,verify?"Local\\QuotaFloat.Verification":"Local\\QuotaFloat.Main",out ownsMutex);
             if(!ownsMutex){try{using var signal=EventWaitHandle.OpenExisting("Local\\QuotaFloat.Show");signal.Set();}catch(WaitHandleCannotBeOpenedException){}Shutdown();return;}
             if(!verify){showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\QuotaFloat.Show");showRegistration=ThreadPool.RegisterWaitForSingleObject(showEvent,(_,_)=>Dispatcher.BeginInvoke(()=>{if(!Exiting && Widget!=null)Widget.Restore();}),null,Timeout.Infinite,false);}
-            Ui.ApplyTheme();service=new MonitorService(Settings.Load(),null,verify?()=>new OfflineAntigravitySession():null);Widget=new WidgetWindow(service,this);MainWindow=Widget;Widget.Show();CreateTray();
+            Ui.ApplyTheme();
+            var settings=Settings.Load();
+            if(verify)settings.AutoUseResetCredits=false;
+            service=new MonitorService(settings,null,verify?()=>new OfflineAntigravitySession():null);
+            Widget=new WidgetWindow(service,this);MainWindow=Widget;Widget.Show();CreateTray();
             SystemEvents.UserPreferenceChanged+=ThemeChanged;SystemEvents.PowerModeChanged+=PowerChanged;SystemEvents.DisplaySettingsChanged+=DisplayChanged;
             DispatcherUnhandledException+=(_,args)=>
             {

@@ -12,6 +12,9 @@ public sealed class Settings
     public bool ShowLocalUsage {get;set;}=true;
     public bool AntigravityAutoPoll {get;set;}=true;
     public string ActiveProvider {get;set;}="codex";
+    public bool AutoUseResetCredits {get;set;}=true;
+    private int autoResetMinutes=15;
+    public int AutoResetMinutes {get=>autoResetMinutes;set=>autoResetMinutes=Math.Clamp(value,1,1440);}
     public string? LastAccount {get;set;}
     public string? LastAntigravityAccount {get;set;}
     public static string DataDirectory {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QuotaFloat");

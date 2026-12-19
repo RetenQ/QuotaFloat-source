@@ -316,7 +316,70 @@ if(File.Exists(builtStatusLine))
     Check(sp.ExitCode==0 && File.Exists(QuotaFloat.Startup.AntigravityBridge.GetStatusFilePath(cmdPipeDir)),"statusLine console exe handles cmd /d /c stdin pipe end-to-end");
 }
 
+var resetNow=DateTimeOffset.UtcNow;
+JsonElement Limits(long expiry,string type="codexRateLimits",string status="available",string? id="test-card")=>
+    JsonSerializer.SerializeToElement(new {rateLimitResetCredits=new {availableCount=1,credits=new[]{new{id,resetType=type,status,expiresAt=expiry}}}});
+var due=Limits(resetNow.AddMinutes(15).ToUnixTimeSeconds());
+Check(AutoReset.Due(due,resetNow,15).Single().Id=="test-card","auto reset includes the fifteen-minute boundary");
+Check(!AutoReset.Due(Limits(resetNow.AddMinutes(16).ToUnixTimeSeconds()),resetNow,15).Any(),"auto reset never redeems early");
+Check(!AutoReset.Due(Limits(resetNow.ToUnixTimeSeconds()),resetNow,15).Any(),"expired reset is not consumed");
+Check(!AutoReset.Due(Limits(resetNow.AddMinutes(1).ToUnixTimeSeconds(),"unknown"),resetNow,15).Any()
+    && !AutoReset.Due(Limits(resetNow.AddMinutes(1).ToUnixTimeSeconds(),status:"redeeming"),resetNow,15).Any()
+    && !AutoReset.Due(Limits(resetNow.AddMinutes(1).ToUnixTimeSeconds(),id:null),resetNow,15).Any(),"unknown types, in-flight credits and missing IDs are excluded");
+Check(!AutoReset.Due(J("""{"rateLimitResetCredits":{"availableCount":1,"credits":null}}"""),resetNow,15).Any(),"count-only data never authorizes a blind reset");
+var resetDb=Path.Combine(dir,"reset.db");var resetStore=new UsageStore(resetDb);
+var resetClient=new ResetSession{Limits=due,Fail=true};
+try{await AutoReset.UseNextAsync(resetClient,resetStore,"a",due,resetNow,15);}catch(TimeoutException){}
+var firstKey=resetClient.Keys.Single();
+resetClient.Fail=false;resetClient.Outcome="alreadyRedeemed";
+Check(await AutoReset.UseNextAsync(resetClient,new UsageStore(resetDb),"a",due,resetNow,15)=="alreadyRedeemed"
+    && resetClient.Keys.Last()==firstKey,"uncertain redemption reuses persisted idempotency key after restart");
+Check(await AutoReset.UseNextAsync(resetClient,resetStore,"a",due,resetNow,15)==null && resetClient.Keys.Count==2,"stale available data cannot redeem a completed card again");
+await AutoReset.UseNextAsync(resetClient,resetStore,"b",due,resetNow,15);
+Check(resetClient.Keys.Last()!=firstKey,"reset requests are isolated by account");
+resetClient.Outcome="nothingToReset";await AutoReset.UseNextAsync(resetClient,resetStore,"c",due,resetNow,15);
+var ineligibleKey=resetClient.Keys.Last();resetClient.Outcome="reset";
+Check(await AutoReset.UseNextAsync(resetClient,resetStore,"c",due,resetNow,15)=="reset" && resetClient.Keys.Last()!=ineligibleKey,"official ineligibility can be retried as a new logical attempt");
+var order=JsonSerializer.SerializeToElement(new {rateLimitResetCredits=new {availableCount=2,credits=new[]{new{id="later",status="available",resetType="codexRateLimits",expiresAt=resetNow.AddMinutes(12).ToUnixTimeSeconds()},new{id="first",status="available",resetType="codexRateLimits",expiresAt=resetNow.AddMinutes(2).ToUnixTimeSeconds()}}}});
+Check(AutoReset.Due(order,resetNow,15).First().Id=="first","earliest known expiry is used first");
+Check(new QuotaFloat.Settings() is {AutoUseResetCredits:true,AutoResetMinutes:15},"auto reset defaults to enabled and fifteen minutes");
+QuotaFloat.Settings.DataDirectory=Path.Combine(dir,"auto-monitor");
+var liveReset=new ResetSession{Limits=Limits(DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeSeconds())};
+var autoSettings=new QuotaFloat.Settings{AutoUseResetCredits=false,ShowLocalUsage=false};
+await using(var monitor=new QuotaFloat.MonitorService(autoSettings,()=>liveReset))
+{
+    await monitor.RefreshAsync();Check(liveReset.Keys.Count==0,"disabled automation performs no reset requests");
+    autoSettings.AutoUseResetCredits=true;
+    monitor.SetAutoRefresh(false);
+    await monitor.RefreshAsync(manual:true);
+    Check(liveReset.Reads==2 && liveReset.Keys.Count==0,"manual checks while paused do not redeem a reset credit");
+    autoSettings.AutoRefresh=true;
+    await monitor.RefreshAsync();
+    Check(liveReset.Keys.Count==1 && liveReset.Reads==4 && monitor.AutoResetStatus.Contains("已自动使用"),"enabled monitor redeems due credit then rereads official limits");
+    await monitor.RefreshAsync();Check(liveReset.Keys.Count==1,"repeated monitor refresh does not double consume a stale card");
+}
 Console.WriteLine($"ALL {passed} CHECKS PASSED");
+
+sealed class ResetSession : ICodexSession
+{
+    public JsonElement Limits;public bool Fail;public string Outcome="reset";public List<string> Keys=[];public int Reads;
+    public string CodexHome=>throw new InvalidOperationException();public int? ProcessId=>null;
+    public Task StartAsync(CancellationToken ct=default)=>Task.CompletedTask;
+    public Task<(string Key,string Plan)> AccountAsync(CancellationToken ct=default)=>Task.FromResult(("reset-test-account","plus"));
+    public Task<JsonElement> CallAsync(string method,object? parameters=null,CancellationToken ct=default)
+    {
+        if(method=="account/rateLimitResetCredit/consume")
+        {
+            var data=JsonSerializer.SerializeToElement(parameters);Keys.Add(data.GetProperty("idempotencyKey").GetString()!);
+            if(string.IsNullOrWhiteSpace(data.GetProperty("creditId").GetString()))throw new Exception("Missing explicit card ID");
+            if(Fail)throw new TimeoutException();return Task.FromResult(JsonSerializer.SerializeToElement(new{outcome=Outcome}));
+        }
+        if(method=="account/rateLimits/read"){Reads++;return Task.FromResult(Limits);}
+        if(method=="account/usage/read")return Task.FromResult(JsonSerializer.SerializeToElement(new{dailyUsageBuckets=Array.Empty<object>()}));
+        throw new Exception("Unexpected RPC: "+method);
+    }
+    public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+}
 
 sealed class FakeSession : ICodexSession
 {

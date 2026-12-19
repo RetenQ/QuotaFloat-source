@@ -16,6 +16,9 @@ public sealed class MonitorService : IAsyncDisposable
     public string? Account {get;private set;}
     public string Status {get;private set;}="正在连接 Codex…";
     public string HistoryStatus {get;private set;}="尚未同步官方历史";
+    private string resetStatus="等待检查临期重置卡";
+    public string AutoResetStatus => !Settings.AutoUseResetCredits ? "自动使用已关闭"
+        : !Settings.AutoRefresh ? "自动更新已暂停 · 暂不使用重置卡" : resetStatus;
     public bool Verified {get;private set;}
     public bool Busy {get;private set;}
     public double PeakRefreshWorkingSetMB {get;private set;}
@@ -52,7 +55,9 @@ public sealed class MonitorService : IAsyncDisposable
             await Antigravity.TickAsync(Visible,Suspended);
             if(Suspended || !Settings.AutoRefresh)return;
             var expired=Snapshot?.FiveHour is { } f && f.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds() || Snapshot?.Week is { } w && w.Reset<=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(Visible?2:10) || expired && !expiredAttempted)
+            var resetSoon=Settings.AutoUseResetCredits && Snapshot?.Resets?.NearestExpiryAt is long expiry
+                && expiry>DateTimeOffset.UtcNow.ToUnixTimeSeconds() && expiry<=DateTimeOffset.UtcNow.AddMinutes(Settings.AutoResetMinutes+10).ToUnixTimeSeconds();
+            if(DateTimeOffset.UtcNow-lastAttempt>TimeSpan.FromMinutes(resetSoon?1:Visible?2:10) || expired && !expiredAttempted)
             {expiredAttempted=expired;await RefreshAsync();}
         }
         catch(Exception error) when(error is not OutOfMemoryException and not AccessViolationException)
@@ -120,13 +125,38 @@ public sealed class MonitorService : IAsyncDisposable
             SampleMemory(client);
             var account=await client.AccountAsync(stop.Token);
             if(Account!=account.Key)
-            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);TodayUsage=null;lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";NotifyChanged();}
+            {Account=account.Key;Snapshot=Store.LastSnapshot(Account);TodayUsage=null;lastHistory=DateTimeOffset.MinValue;Settings.LastAccount=Account;Settings.Save();HistoryStatus="尚未同步官方历史";resetStatus="等待检查临期重置卡";NotifyChanged();}
             Verified=true;
             var result=await client.CallAsync("account/rateLimits/read",ct:stop.Token);
             SampleMemory(client);
             Snapshot=QuotaSnapshot.Parse(Account,account.Plan,result);Store.SaveSnapshot(Snapshot);
-            await UpdateLocalUsageAsync(client, Snapshot);
             Status="已更新 "+Snapshot.CapturedAt.ToLocalTime().ToString("HH:mm");
+            if(Settings.AutoUseResetCredits && Settings.AutoRefresh)
+            {
+                try
+                {
+                    var outcome=await AutoReset.UseNextAsync(client,Store,Account,result,DateTimeOffset.UtcNow,Settings.AutoResetMinutes,stop.Token);
+                    resetStatus=outcome switch
+                    {
+                        "reset" or "alreadyRedeemed"=>"已自动使用到期重置卡 · "+DateTimeOffset.Now.ToString("MM-dd HH:mm"),
+                        "nothingToReset"=>"官方暂不允许重置 · 临期期间继续检查",
+                        "noCredit"=>"官方返回无可用重置卡",
+                        _=>resetStatus
+                    };
+                    if(outcome==null && result.Get("rateLimitResetCredits").Get("availableCount").Num() is >0
+                        && result.Get("rateLimitResetCredits").Get("credits").ValueKind!=JsonValueKind.Array)
+                        resetStatus="官方未提供卡片明细 · 暂不自动使用";
+                    if(outcome!=null)
+                    {
+                        // Only the next official read can establish the new quota and credit balance.
+                        var updated=await client.CallAsync("account/rateLimits/read",ct:stop.Token);
+                        Snapshot=QuotaSnapshot.Parse(Account,account.Plan,updated);Store.SaveSnapshot(Snapshot);
+                    }
+                }
+                catch(Exception error) when(error is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException or JsonException or Win32Exception or SqliteException)
+                {Diagnostics.Record(error,"reset.auto");resetStatus="自动使用未确认 · 稍后以同一请求重试";}
+            }
+            await UpdateLocalUsageAsync(client, Snapshot);
             if(Snapshot.FiveHour?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds() && Snapshot.Week?.Reset>DateTimeOffset.UtcNow.ToUnixTimeSeconds())expiredAttempted=false;
             NotifyChanged();
             if(forceHistory || DateTimeOffset.UtcNow-lastHistory>TimeSpan.FromMinutes(30))

@@ -13,6 +13,7 @@ public sealed class UsageStore
         connectionString=new SqliteConnectionStringBuilder { DataSource=path, Mode=SqliteOpenMode.ReadWriteCreate }.ToString();
         using var db=Open();
         Exec(db,"PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS quotas(account TEXT NOT NULL, time INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,time)); CREATE TABLE IF NOT EXISTS daily(account TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(account,day)); CREATE TABLE IF NOT EXISTS antigravity_quotas(account TEXT NOT NULL, time INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY(account,time));");
+        Exec(db,"CREATE TABLE IF NOT EXISTS reset_attempts(account TEXT NOT NULL, credit TEXT NOT NULL, expiry INTEGER NOT NULL, request_key TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(account,credit));");
         // Upgrade to official-only mode. Remove the old imported logs while preserving official data.
         using var check=db.CreateCommand();
         check.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('events','checkpoints')";
@@ -84,6 +85,27 @@ public sealed class UsageStore
     }
     public void Prune()
     {
-        lock(gate) { using var db=Open();var day=DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd");var cutoff=DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeSeconds();Exec(db,"DELETE FROM daily WHERE day < $d; DELETE FROM quotas WHERE time < $t; DELETE FROM antigravity_quotas WHERE time < $t",("$d",day),("$t",cutoff)); }
+        lock(gate) { using var db=Open();var day=DateTime.Today.AddDays(-89).ToString("yyyy-MM-dd");var cutoff=DateTimeOffset.UtcNow.AddDays(-90).ToUnixTimeSeconds();Exec(db,"DELETE FROM daily WHERE day < $d; DELETE FROM quotas WHERE time < $t; DELETE FROM antigravity_quotas WHERE time < $t; DELETE FROM reset_attempts WHERE expiry < $t",("$d",day),("$t",cutoff)); }
+    }
+    public ResetAttempt BeginResetAttempt(string account,string credit,long expiry)
+    {
+        lock(gate)
+        {
+            using var db=Open();
+            Exec(db,"INSERT OR IGNORE INTO reset_attempts VALUES($a,$c,$e,$k,'pending')",("$a",account),("$c",credit),("$e",expiry),("$k",Guid.NewGuid().ToString()));
+            using var cmd=db.CreateCommand();cmd.CommandText="SELECT request_key,outcome FROM reset_attempts WHERE account=$a AND credit=$c";
+            cmd.Parameters.AddWithValue("$a",account);cmd.Parameters.AddWithValue("$c",credit);
+            using var r=cmd.ExecuteReader();r.Read();return new(r.GetString(0),r.GetString(1));
+        }
+    }
+    public void CompleteResetAttempt(string account,string credit,string outcome)
+    {
+        lock(gate)
+        {
+            using var db=Open();
+            if(outcome is "nothingToReset" or "noCredit")
+                Exec(db,"DELETE FROM reset_attempts WHERE account=$a AND credit=$c",("$a",account),("$c",credit));
+            else Exec(db,"UPDATE reset_attempts SET outcome=$o WHERE account=$a AND credit=$c",("$o",outcome),("$a",account),("$c",credit));
+        }
     }
 }
